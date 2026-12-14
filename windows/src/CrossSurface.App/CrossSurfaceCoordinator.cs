@@ -1,6 +1,8 @@
+using CrossSurface.App.Config;
 using CrossSurface.Core.Input;
 using CrossSurface.Core.Layout;
 using CrossSurface.Core.Protocol;
+using CrossSurface.Core.Settings;
 using CrossSurface.Core.StateMachine;
 using CrossSurface.Transport;
 using CrossSurface.Win32;
@@ -8,22 +10,28 @@ using CrossSurface.Win32;
 namespace CrossSurface.App;
 
 /// <summary>
-/// Coordinates Win32 input capture, the OwnershipStateMachine, and the active Android transport.
+/// Coordinates Win32 input capture, spatial boundary trackers, OwnershipStateMachine, and Android transport.
 /// </summary>
 public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 {
     private readonly OwnershipStateMachine _stateMachine = new();
     private readonly WindowsInputCaptureEngine _captureEngine = new();
     private readonly CancellationTokenSource _cts = new();
+    private readonly OverlayBoundaryTracker _overlayTracker;
+    private readonly CrossSurfaceConfig _config;
 
     private ITransportClient? _transport;
     private Task? _routingTask;
     private HidModifierMask _activeAndroidModifiers = HidModifierMask.None;
+    private bool _enteredViaSpatialOverlay;
+    private double _gainRemainderX;
+    private double _gainRemainderY;
     private uint _seq;
     private long _routedEventCount;
 
     public OwnershipState CurrentState => _stateMachine.CurrentState;
     public AndroidDisplayInfo? AndroidDisplay => _transport?.DeviceDisplay;
+    public CrossSurfaceConfig Config => _config;
     public long RoutedEventCount => Interlocked.Read(ref _routedEventCount);
 
     public event Action<OwnershipState, string>? StateUpdated;
@@ -33,7 +41,11 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
     public CrossSurfaceCoordinator()
     {
+        _config = SettingsStore.Load();
+        _overlayTracker = new OverlayBoundaryTracker(_config.OverlayRegion, exitCooldownMs: 140);
+
         _stateMachine.StateChanged += OnStateChanged;
+        _captureEngine.CheckSpatialEntry = HandleSpatialEntryCheck;
         _captureEngine.EmergencyReleaseRequested += OnEmergencyRelease;
         _captureEngine.ToggleCaptureRequested += OnToggleRequested;
         _captureEngine.DiagnosticLog += msg => LogMessage?.Invoke(msg);
@@ -43,7 +55,27 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
     {
         _captureEngine.Start();
         _routingTask = Task.Run(() => RouteEventsLoopAsync(_cts.Token));
-        LogMessage?.Invoke("Win32 low-level mouse & keyboard capture engine started.");
+        LogMessage?.Invoke($"Win32 capture started. Config: {_config.ActiveMode}, Overlay={_config.OverlayRegion}");
+    }
+
+    public void UpdateOverlayConfig(PhysicalRect rect, double pointerGain, bool save = true)
+    {
+        _config.OverlayRegion = rect;
+        _config.OverlayPointerGain = Math.Clamp(pointerGain, 0.3, 2.5);
+        _overlayTracker.UpdateOverlayRect(rect);
+        if (save)
+        {
+            SettingsStore.Save(_config);
+        }
+        LogMessage?.Invoke($"Updated overlay region: X={rect.X}, Y={rect.Y}, W={rect.Width}, H={rect.Height}, Gain={_config.OverlayPointerGain:0.00}x");
+    }
+
+    public void SetMode(OperatingMode mode, bool boundaryEnabled)
+    {
+        _config.ActiveMode = mode;
+        _config.EnableBoundarySwitching = boundaryEnabled;
+        SettingsStore.Save(_config);
+        LogMessage?.Invoke($"Mode={mode}, AutoBoundary={(boundaryEnabled ? "ON" : "OFF")}");
     }
 
     public async Task ConnectUsbAsync(CancellationToken ct = default)
@@ -64,6 +96,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         usb.DeviceDisplayUpdated += info => AndroidDisplayUpdated?.Invoke(info);
         usb.Disconnected += reason =>
         {
+            _enteredViaSpatialOverlay = false;
             _captureEngine.ExitAndroidControl();
             _stateMachine.OnDisconnected(reason);
         };
@@ -75,6 +108,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
     public async Task DisconnectAsync()
     {
+        _enteredViaSpatialOverlay = false;
         _captureEngine.ExitAndroidControl();
         _stateMachine.OnDisconnected("User disconnected");
 
@@ -89,11 +123,11 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
     {
         if (_stateMachine.CurrentState == OwnershipState.WindowsActive)
         {
-            EnterAndroid();
+            EnterAndroidManual();
         }
         else if (_stateMachine.IsAndroidControlling)
         {
-            ExitToWindows("Manual toggle back to Windows");
+            ExitToWindows("Manual toggle back to Windows", overrideRestore: null);
         }
         else
         {
@@ -101,24 +135,56 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         }
     }
 
-    public void EmergencyRelease()
+    public void EmergencyRelease() => OnEmergencyRelease();
+
+    private bool HandleSpatialEntryCheck(PhysicalPoint pt)
     {
-        OnEmergencyRelease();
+        if (!_config.EnableBoundarySwitching ||
+            _config.ActiveMode != OperatingMode.PhysicalOverlay ||
+            _stateMachine.CurrentState != OwnershipState.WindowsActive ||
+            _transport is not { IsConnected: true })
+        {
+            return false;
+        }
+
+        OverlayEntryDecision decision = _overlayTracker.CheckWindowsPointerEntry(pt, DateTime.UtcNow.Ticks);
+        if (!decision.ShouldEnter)
+        {
+            return false;
+        }
+
+        var tr = _stateMachine.SwitchToAndroid($"Entered phone overlay at ({pt.X},{pt.Y})");
+        if (!tr.Changed) return false;
+
+        _enteredViaSpatialOverlay = true;
+        _activeAndroidModifiers = HidModifierMask.None;
+        _gainRemainderX = 0;
+        _gainRemainderY = 0;
+
+        _captureEngine.EnterAndroidControl(pt);
+        _ = _transport.EnqueueFrameAsync(
+            ProtocolCodec.EncodeOwnershipChanged(NextSequence(), OwnershipTarget.Android, modeFlag: 1, decision.NormX16, decision.NormY16));
+        return true;
     }
 
-    private void EnterAndroid()
+    private void EnterAndroidManual()
     {
-        var result = _stateMachine.SwitchToAndroid("Manual M2 hotkey / UI toggle");
+        var result = _stateMachine.SwitchToAndroid("Manual hotkey / UI toggle");
         if (!result.Changed) return;
 
+        _enteredViaSpatialOverlay = false;
         _activeAndroidModifiers = HidModifierMask.None;
+        _gainRemainderX = 0;
+        _gainRemainderY = 0;
         _captureEngine.EnterAndroidControl();
-        _ = _transport?.EnqueueFrameAsync(ProtocolCodec.EncodeOwnershipChanged(NextSequence(), OwnershipTarget.Android));
+        _ = _transport?.EnqueueFrameAsync(ProtocolCodec.EncodeOwnershipChanged(NextSequence(), OwnershipTarget.Android, modeFlag: 0));
     }
 
-    private void ExitToWindows(string reason)
+    private void ExitToWindows(string reason, PhysicalPoint? overrideRestore)
     {
-        _captureEngine.ExitAndroidControl();
+        _enteredViaSpatialOverlay = false;
+        _overlayTracker.MarkExitedNow(DateTime.UtcNow.Ticks);
+        _captureEngine.ExitAndroidControl(overrideRestore);
         var result = _stateMachine.SwitchToWindows(reason);
         if (!result.Changed) return;
 
@@ -131,6 +197,8 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
     private void OnEmergencyRelease()
     {
+        _enteredViaSpatialOverlay = false;
+        _overlayTracker.MarkExitedNow(DateTime.UtcNow.Ticks);
         _captureEngine.ExitAndroidControl();
         var result = _stateMachine.TriggerEmergencyRelease();
         _activeAndroidModifiers = HidModifierMask.None;
@@ -162,10 +230,30 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
                 {
                     case MouseMoveDeltaEvent move:
                     {
-                        short dx = (short)Math.Clamp(move.DeltaX, short.MinValue, short.MaxValue);
-                        short dy = (short)Math.Clamp(move.DeltaY, short.MinValue, short.MaxValue);
-                        await _transport.EnqueueMouseMoveRelAsync(dx, dy, move.TimestampMs);
-                        IncrementEventCounter();
+                        if (_enteredViaSpatialOverlay && _config.ActiveMode == OperatingMode.PhysicalOverlay)
+                        {
+                            var step = _overlayTracker.ApplyAndroidDelta(move.DeltaX, move.DeltaY, DateTime.UtcNow.Ticks);
+                            if (step.Exited)
+                            {
+                                ExitToWindows($"Exited phone overlay at ({step.ExitBoundaryPoint.X},{step.ExitBoundaryPoint.Y})", step.ExitBoundaryPoint);
+                                break;
+                            }
+
+                            (double gainX, double gainY) = ComputeEffectiveOverlayGain();
+                            (short sdx, short sdy) = ScaleWithRemainder(move.DeltaX, move.DeltaY, gainX, gainY);
+                            if (sdx != 0 || sdy != 0)
+                            {
+                                await _transport.EnqueueMouseMoveRelAsync(sdx, sdy, move.TimestampMs);
+                                IncrementEventCounter();
+                            }
+                        }
+                        else
+                        {
+                            short dx = (short)Math.Clamp(move.DeltaX, short.MinValue, short.MaxValue);
+                            short dy = (short)Math.Clamp(move.DeltaY, short.MinValue, short.MaxValue);
+                            await _transport.EnqueueMouseMoveRelAsync(dx, dy, move.TimestampMs);
+                            IncrementEventCounter();
+                        }
                         break;
                     }
                     case MouseButtonEvent btn:
@@ -221,6 +309,37 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         {
             LogMessage?.Invoke($"Event router error: {ex.Message}");
         }
+    }
+
+    private (double GainX, double GainY) ComputeEffectiveOverlayGain()
+    {
+        var rect = _config.OverlayRegion;
+        var android = _transport?.DeviceDisplay;
+        if (android == null || rect.Width <= 0 || rect.Height <= 0)
+        {
+            return (_config.OverlayPointerGain, _config.OverlayPointerGain);
+        }
+
+        // Map physical overlay span to full Android display span (~0.55 HID dots per Android pixel at moderate speed).
+        const double hidDotsPerAndroidPx = 0.55;
+        double baseX = (android.WidthPx * hidDotsPerAndroidPx) / rect.Width;
+        double baseY = (android.HeightPx * hidDotsPerAndroidPx) / rect.Height;
+        return (baseX * _config.OverlayPointerGain, baseY * _config.OverlayPointerGain);
+    }
+
+    private (short Dx, short Dy) ScaleWithRemainder(int dx, int dy, double gainX, double gainY)
+    {
+        double rawX = dx * gainX + _gainRemainderX;
+        double rawY = dy * gainY + _gainRemainderY;
+
+        int outX = (int)Math.Truncate(rawX);
+        int outY = (int)Math.Truncate(rawY);
+
+        _gainRemainderX = rawX - outX;
+        _gainRemainderY = rawY - outY;
+
+        return ((short)Math.Clamp(outX, short.MinValue, short.MaxValue),
+                (short)Math.Clamp(outY, short.MinValue, short.MaxValue));
     }
 
     private void IncrementEventCounter()

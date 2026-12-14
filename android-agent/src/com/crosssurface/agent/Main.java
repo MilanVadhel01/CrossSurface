@@ -117,6 +117,8 @@ public final class Main {
     private int keyboardModifierMask = 0;
     private final byte[] activeKeys = new byte[6];
     private int txSequence = 1;
+    private int displayWidth = 1080;
+    private int displayHeight = 2400;
 
     public static void main(String[] args) {
         System.out.println("CrossSurface Agent starting (uid=" + Os.getuid() + ")...");
@@ -192,9 +194,7 @@ public final class Main {
                     sendFrame(out, MSG_HEARTBEAT_ACK, seq, new byte[0]);
                     break;
                 case MSG_OWNERSHIP_CHANGED:
-                    if (payload.length >= 1 && payload[0] == 0) {
-                        releaseAllInputs();
-                    }
+                    handleOwnershipChanged(payload);
                     break;
                 case MSG_RELEASE_ALL:
                     releaseAllInputs();
@@ -217,6 +217,54 @@ public final class Main {
         }
     }
 
+    private void handleOwnershipChanged(byte[] payload) throws IOException {
+        if (payload.length < 1) return;
+        int target = payload[0] & 0xFF;
+        if (target == 0) {
+            releaseAllInputs();
+            return;
+        }
+
+        // Physical Overlay entry: home cursor to top-left (0,0) and move to normalized entry spot.
+        if (payload.length >= 6 && payload[1] == 1) {
+            ByteBuffer bb = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN);
+            int normX16 = bb.getShort(2) & 0xFFFF;
+            int normY16 = bb.getShort(4) & 0xFFFF;
+            homeAndPositionOverlayCursor(normX16, normY16);
+        }
+    }
+
+    private void homeAndPositionOverlayCursor(int normX16, int normY16) throws IOException {
+        // Drive cursor reliably to (0,0) top-left corner, then pause briefly so velocity acceleration resets.
+        for (int i = 0; i < 16; i++) {
+            sendMouseReport(mouseButtonsMask, -127, -127, 0, 0);
+            sleepQuietly(1);
+        }
+        sleepQuietly(10);
+
+        // Scale normalized [0..65535] into gentle low-acceleration HID steps (~0.55 dots/px at step <= 10).
+        int targetDotsX = (int) Math.round((normX16 / 65535.0) * displayWidth * 0.55);
+        int targetDotsY = (int) Math.round((normY16 / 65535.0) * displayHeight * 0.55);
+
+        int remX = targetDotsX;
+        int remY = targetDotsY;
+        while (remX > 0 || remY > 0) {
+            int stepX = Math.min(remX, 10);
+            int stepY = Math.min(remY, 10);
+            sendMouseReport(mouseButtonsMask, stepX, stepY, 0, 0);
+            remX -= stepX;
+            remY -= stepY;
+            sleepQuietly(1);
+        }
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
+        }
+    }
+
     private void sendDeviceMetrics(BufferedOutputStream out) throws IOException {
         int width = 1080;
         int height = 2400;
@@ -235,6 +283,8 @@ public final class Main {
             }
         } catch (Throwable ignored) {
         }
+        displayWidth = width;
+        displayHeight = height;
 
         ByteBuffer buf = ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN);
         buf.putShort((short) width);

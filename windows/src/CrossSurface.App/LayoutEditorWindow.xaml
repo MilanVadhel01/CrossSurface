@@ -1,0 +1,117 @@
+<Window x:Class="CrossSurface.App.LayoutEditorWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CrossSurface — Physical Overlay Layout Editor"
+        Width="860"
+        Height="620"
+        MinWidth="720"
+        MinHeight="520"
+        Background="#0F172A"
+        Foreground="#E2E8F0"
+        WindowStartupLocation="CenterOwner">
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,12">
+            <StackPanel DockPanel.Dock="Left">
+                <TextBlock Text="Physical Overlay Layout Editor" FontSize="18" FontWeight="SemiBold" Foreground="#F8FAFC"/>
+                <TextBlock Text="Drag and resize the phone rectangle to match where your smartphone sits on your laptop monitor."
+                           FontSize="12" Foreground="#94A3B8" Margin="0,2,0,0"/>
+            </StackPanel>
+            <CheckBox x:Name="GuideToggle"
+                      DockPanel.Dock="Right"
+                      Content="Show Live Alignment Guide on Screen"
+                      VerticalAlignment="Center"
+                      Foreground="#38BDF8"
+                      FontWeight="SemiBold"
+                      Checked="OnGuideToggled"
+                      Unchecked="OnGuideToggled"/>
+        </DockPanel>
+
+        <!-- Main Workspace: Miniature Screen + Calibration Sidebar -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="260"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- Miniature Display Canvas -->
+            <Border Grid.Column="0" Background="#020617" CornerRadius="8" BorderBrush="#1E293B" BorderThickness="1" Margin="0,0,14,0">
+                <Canvas x:Name="DisplayCanvas" ClipToBounds="True" SizeChanged="OnCanvasSizeChanged"/>
+            </Border>
+
+            <!-- Calibration Controls -->
+            <Border Grid.Column="1" Background="#1E293B" CornerRadius="8" Padding="14">
+                <StackPanel>
+                    <TextBlock Text="PHYSICAL PIXEL BOUNDS" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" Margin="0,0,0,10"/>
+
+                    <Grid Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="X (px)" FontSize="11" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="BoxX" Background="#0F172A" Foreground="White" BorderBrush="#334155" Padding="6,4" Margin="0,3,0,0" TextChanged="OnNumericBoxChanged"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Y (px)" FontSize="11" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="BoxY" Background="#0F172A" Foreground="White" BorderBrush="#334155" Padding="6,4" Margin="0,3,0,0" TextChanged="OnNumericBoxChanged"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <Grid Margin="0,0,0,12">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="10"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0">
+                            <TextBlock Text="Width (px)" FontSize="11" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="BoxW" Background="#0F172A" Foreground="White" BorderBrush="#334155" Padding="6,4" Margin="0,3,0,0" TextChanged="OnNumericBoxChanged"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Height (px)" FontSize="11" Foreground="#CBD5E1"/>
+                            <TextBox x:Name="BoxH" Background="#0F172A" Foreground="White" BorderBrush="#334155" Padding="6,4" Margin="0,3,0,0" TextChanged="OnNumericBoxChanged"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <Button Content="Add / Reset Phone Rectangle" Click="OnResetRectClick"
+                            Padding="10,7" Margin="0,0,0,8" Background="#334155" Foreground="White" BorderThickness="0"/>
+                    <Button Content="Match Android Aspect Ratio" Click="OnMatchAspectClick"
+                            Padding="10,7" Margin="0,0,0,16" Background="#334155" Foreground="White" BorderThickness="0"/>
+
+                    <TextBlock Text="POINTER CALIBRATION" FontSize="11" FontWeight="Bold" Foreground="#94A3B8" Margin="0,0,0,6"/>
+                    <DockPanel Margin="0,0,0,4">
+                        <TextBlock Text="Overlay Pointer Gain" FontSize="12" Foreground="#CBD5E1"/>
+                        <TextBlock x:Name="GainValueText" DockPanel.Dock="Right" Text="1.00x" FontSize="12" Foreground="#38BDF8" HorizontalAlignment="Right"/>
+                    </DockPanel>
+                    <Slider x:Name="GainSlider" Minimum="0.3" Maximum="2.5" TickFrequency="0.05" IsSnapToTickEnabled="True"
+                            ValueChanged="OnGainChanged" Margin="0,0,0,12"/>
+
+                    <TextBlock x:Name="PhoneMetaText" TextWrapping="Wrap" FontSize="11" Foreground="#94A3B8"
+                               Text="Connected Android metrics will appear here when linked."/>
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <!-- Footer -->
+        <DockPanel Grid.Row="2" Margin="0,12,0,0">
+            <TextBlock x:Name="HintText" DockPanel.Dock="Left" VerticalAlignment="Center"
+                       Text="Tip: Enable 'Show Live Alignment Guide' and match the cyan frame to your phone's bezel."
+                       FontSize="12" Foreground="#94A3B8"/>
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="Cancel" Click="OnCancelClick" Padding="14,8" Margin="0,0,10,0"
+                        Background="#334155" Foreground="White" BorderThickness="0"/>
+                <Button Content="Save Layout" Click="OnSaveClick" Padding="16,8"
+                        Background="#2563EB" Foreground="White" BorderThickness="0" FontWeight="SemiBold"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>

@@ -6,8 +6,8 @@ using CrossSurface.Core.Layout;
 namespace CrossSurface.Win32;
 
 /// <summary>
-/// Captures global Windows mouse and keyboard input via low-level hooks on a dedicated
-/// Win32 message-pump thread. Hooks remain strictly O(1) and never block on I/O.
+/// Captures global Windows mouse and keyboard input via low-level hooks and Raw Input (WM_INPUT)
+/// on a dedicated Win32 message-pump thread. Hooks remain strictly O(1) and never block on I/O.
 /// </summary>
 public sealed class WindowsInputCaptureEngine : IDisposable
 {
@@ -23,13 +23,18 @@ public sealed class WindowsInputCaptureEngine : IDisposable
     private IntPtr _mouseHook;
     private IntPtr _keyboardHook;
     private IntPtr _parkWindow;
+    private IntPtr _rawInputWindow;
+    private IntPtr _rawInputBuffer = IntPtr.Zero;
+    private int _rawInputBufferSize;
 
     // Keep delegates rooted so GC never collects native callback thunks.
     private NativeMethods.LowLevelProc? _mouseProc;
     private NativeMethods.LowLevelProc? _keyboardProc;
-    private NativeMethods.WndProcDelegate? _wndProc;
+    private NativeMethods.WndProcDelegate? _parkWndProc;
+    private NativeMethods.WndProcDelegate? _rawWndProc;
 
     private volatile bool _isCapturingToAndroid;
+    private volatile bool _suppressUntilParked;
     private volatile bool _disposed;
     private volatile bool _suppressNextToggleKeyUp;
     private PhysicalPoint _savedExitPoint;
@@ -38,6 +43,12 @@ public sealed class WindowsInputCaptureEngine : IDisposable
     public ChannelReader<CapturedInputEvent> Events => _events.Reader;
 
     public bool IsCapturingToAndroid => _isCapturingToAndroid;
+
+    /// <summary>
+    /// Fast O(1) synchronous predicate evaluated on Windows mouse movement when Windows owns input.
+    /// Return true to transition into Android capture immediately on the crossed event.
+    /// </summary>
+    public Func<PhysicalPoint, bool>? CheckSpatialEntry { get; set; }
 
     public event Action? EmergencyReleaseRequested;
     public event Action? ToggleCaptureRequested;
@@ -59,6 +70,7 @@ public sealed class WindowsInputCaptureEngine : IDisposable
                 {
                     _hookThreadId = NativeMethods.GetCurrentThreadId();
                     CreateParkWindow();
+                    CreateRawInputWindow();
                     InstallHooks();
                     ready.Set();
                     RunMessageLoop();
@@ -109,8 +121,9 @@ public sealed class WindowsInputCaptureEngine : IDisposable
             ? new PhysicalPoint(primary.Bounds.X + primary.Bounds.Width / 2, primary.Bounds.Y + primary.Bounds.Height / 2)
             : new PhysicalPoint(400, 400);
 
+        _suppressUntilParked = true;
         NativeMethods.PostThreadMessageW(_hookThreadId, WM_PARK_CURSOR, IntPtr.Zero, IntPtr.Zero);
-        DiagnosticLog?.Invoke($"Cursor parking at ({_parkCenterPoint.X},{_parkCenterPoint.Y}); restore point ({_savedExitPoint.X},{_savedExitPoint.Y}).");
+        DiagnosticLog?.Invoke($"Cursor parked; restore point ({_savedExitPoint.X},{_savedExitPoint.Y}).");
     }
 
     public void ExitAndroidControl(PhysicalPoint? overrideRestorePoint = null)
@@ -120,6 +133,7 @@ public sealed class WindowsInputCaptureEngine : IDisposable
             _savedExitPoint = overrideRestorePoint.Value;
         }
 
+        _suppressUntilParked = false;
         _isCapturingToAndroid = false;
         if (_hookThreadId != 0)
         {
@@ -131,12 +145,12 @@ public sealed class WindowsInputCaptureEngine : IDisposable
     {
         IntPtr hInstance = NativeMethods.GetModuleHandleW(null);
         string className = $"CrossSurfaceCursorPark_{Environment.ProcessId}";
-        _wndProc = ParkWndProc;
+        _parkWndProc = ParkWndProc;
 
         var wc = new NativeMethods.WNDCLASSEXW
         {
             cbSize = (uint)Marshal.SizeOf<NativeMethods.WNDCLASSEXW>(),
-            lpfnWndProc = _wndProc,
+            lpfnWndProc = _parkWndProc,
             hInstance = hInstance,
             hCursor = IntPtr.Zero,
             lpszClassName = className
@@ -156,6 +170,56 @@ public sealed class WindowsInputCaptureEngine : IDisposable
             IntPtr.Zero);
     }
 
+    private void CreateRawInputWindow()
+    {
+        IntPtr hInstance = NativeMethods.GetModuleHandleW(null);
+        string className = $"CrossSurfaceRawInput_{Environment.ProcessId}";
+        _rawWndProc = RawWndProc;
+
+        var wc = new NativeMethods.WNDCLASSEXW
+        {
+            cbSize = (uint)Marshal.SizeOf<NativeMethods.WNDCLASSEXW>(),
+            lpfnWndProc = _rawWndProc,
+            hInstance = hInstance,
+            hCursor = IntPtr.Zero,
+            lpszClassName = className
+        };
+
+        NativeMethods.RegisterClassExW(ref wc);
+
+        _rawInputWindow = NativeMethods.CreateWindowExW(
+            0,
+            className,
+            "CrossSurfaceRawInput",
+            0,
+            0, 0, 0, 0,
+            NativeMethods.HWND_MESSAGE,
+            IntPtr.Zero,
+            hInstance,
+            IntPtr.Zero);
+
+        if (_rawInputWindow == IntPtr.Zero)
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "CreateWindowEx(HWND_MESSAGE) failed.");
+        }
+
+        var devices = new[]
+        {
+            new NativeMethods.RAWINPUTDEVICE
+            {
+                usUsagePage = 0x01, // Generic Desktop
+                usUsage = 0x02,     // Mouse
+                dwFlags = NativeMethods.RIDEV_INPUTSINK,
+                hwndTarget = _rawInputWindow
+            }
+        };
+
+        if (!NativeMethods.RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf<NativeMethods.RAWINPUTDEVICE>()))
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "RegisterRawInputDevices failed.");
+        }
+    }
+
     private IntPtr ParkWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
     {
         if (msg == NativeMethods.WM_SETCURSOR)
@@ -165,6 +229,60 @@ public sealed class WindowsInputCaptureEngine : IDisposable
         }
 
         return NativeMethods.DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
+    private IntPtr RawWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == NativeMethods.WM_INPUT)
+        {
+            if (_isCapturingToAndroid)
+            {
+                ProcessRawMouseInput(lParam);
+            }
+            return IntPtr.Zero;
+        }
+
+        return NativeMethods.DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
+    private void ProcessRawMouseInput(IntPtr hRawInput)
+    {
+        uint headerSize = (uint)Marshal.SizeOf<NativeMethods.RAWINPUTHEADER>();
+        uint size = 0;
+        if (NativeMethods.GetRawInputData(hRawInput, NativeMethods.RID_INPUT, IntPtr.Zero, ref size, headerSize) != 0 || size == 0)
+        {
+            return;
+        }
+
+        if (size > _rawInputBufferSize)
+        {
+            if (_rawInputBuffer != IntPtr.Zero) Marshal.FreeHGlobal(_rawInputBuffer);
+            _rawInputBuffer = Marshal.AllocHGlobal((int)size);
+            _rawInputBufferSize = (int)size;
+        }
+
+        if (NativeMethods.GetRawInputData(hRawInput, NativeMethods.RID_INPUT, _rawInputBuffer, ref size, headerSize) != size)
+        {
+            return;
+        }
+
+        var header = Marshal.PtrToStructure<NativeMethods.RAWINPUTHEADER>(_rawInputBuffer);
+        if (header.dwType != NativeMethods.RIM_TYPEMOUSE)
+        {
+            return;
+        }
+
+        var mouse = Marshal.PtrToStructure<NativeMethods.RAWMOUSE>(IntPtr.Add(_rawInputBuffer, (int)headerSize));
+        if ((mouse.usFlags & NativeMethods.MOUSE_MOVE_ABSOLUTE) != 0)
+        {
+            return;
+        }
+
+        if (mouse.lLastX != 0 || mouse.lLastY != 0)
+        {
+            uint ts = unchecked((uint)Environment.TickCount);
+            _events.Writer.TryWrite(new MouseMoveDeltaEvent(mouse.lLastX, mouse.lLastY, _parkCenterPoint.X, _parkCenterPoint.Y, ts));
+        }
     }
 
     private void InstallHooks()
@@ -204,6 +322,7 @@ public sealed class WindowsInputCaptureEngine : IDisposable
                         NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
                 }
                 NativeMethods.SetCursorPos(_parkCenterPoint.X, _parkCenterPoint.Y);
+                _suppressUntilParked = false;
                 _isCapturingToAndroid = true;
                 continue;
             }
@@ -236,24 +355,31 @@ public sealed class WindowsInputCaptureEngine : IDisposable
             return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
         }
 
+        int msg = wParam.ToInt32();
+
         if (!_isCapturingToAndroid)
         {
+            if (_suppressUntilParked)
+            {
+                return new IntPtr(1);
+            }
+
+            if (msg == NativeMethods.WM_MOUSEMOVE && CheckSpatialEntry != null)
+            {
+                if (CheckSpatialEntry(new PhysicalPoint(info.pt.X, info.pt.Y)))
+                {
+                    return new IntPtr(1);
+                }
+            }
+
             return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
         }
 
-        int msg = wParam.ToInt32();
         switch (msg)
         {
             case NativeMethods.WM_MOUSEMOVE:
-            {
-                int dx = info.pt.X - _parkCenterPoint.X;
-                int dy = info.pt.Y - _parkCenterPoint.Y;
-                if (dx != 0 || dy != 0)
-                {
-                    _events.Writer.TryWrite(new MouseMoveDeltaEvent(dx, dy, info.pt.X, info.pt.Y, info.time));
-                }
+                // Deltas come exclusively from Raw Input (WM_INPUT), immune to SetCursorPos jumps.
                 return new IntPtr(1);
-            }
             case NativeMethods.WM_LBUTTONDOWN:
                 _events.Writer.TryWrite(new MouseButtonEvent(MouseButtonKind.Left, InputAction.Down, info.time));
                 return new IntPtr(1);
@@ -375,6 +501,7 @@ public sealed class WindowsInputCaptureEngine : IDisposable
     private void CleanupNativeResources()
     {
         _isCapturingToAndroid = false;
+        _suppressUntilParked = false;
 
         if (_mouseHook != IntPtr.Zero)
         {
@@ -388,10 +515,23 @@ public sealed class WindowsInputCaptureEngine : IDisposable
             _keyboardHook = IntPtr.Zero;
         }
 
+        if (_rawInputWindow != IntPtr.Zero)
+        {
+            NativeMethods.DestroyWindow(_rawInputWindow);
+            _rawInputWindow = IntPtr.Zero;
+        }
+
         if (_parkWindow != IntPtr.Zero)
         {
             NativeMethods.DestroyWindow(_parkWindow);
             _parkWindow = IntPtr.Zero;
+        }
+
+        if (_rawInputBuffer != IntPtr.Zero)
+        {
+            Marshal.FreeHGlobal(_rawInputBuffer);
+            _rawInputBuffer = IntPtr.Zero;
+            _rawInputBufferSize = 0;
         }
     }
 
@@ -402,6 +542,7 @@ public sealed class WindowsInputCaptureEngine : IDisposable
             if (_disposed) return;
             _disposed = true;
             _isCapturingToAndroid = false;
+            _suppressUntilParked = false;
 
             if (_hookThreadId != 0)
             {

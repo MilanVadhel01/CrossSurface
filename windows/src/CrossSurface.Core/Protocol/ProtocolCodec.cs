@@ -127,12 +127,18 @@ public static class ProtocolCodec
         return EncodeFrame(MessageType.KeyEvent, sequence, payload);
     }
 
-    public static byte[] EncodeOwnershipChanged(uint sequence, OwnershipTarget target, ushort entryNormX = 0, ushort entryNormY = 0)
+    public static byte[] EncodeOwnershipChanged(
+        uint sequence,
+        OwnershipTarget target,
+        byte modeFlag = 0,
+        ushort entryNormX = 0,
+        ushort entryNormY = 0)
     {
-        Span<byte> payload = stackalloc byte[5];
+        Span<byte> payload = stackalloc byte[6];
         payload[0] = (byte)target;
-        BinaryPrimitives.WriteUInt16LittleEndian(payload[1..3], entryNormX);
-        BinaryPrimitives.WriteUInt16LittleEndian(payload[3..5], entryNormY);
+        payload[1] = modeFlag;
+        BinaryPrimitives.WriteUInt16LittleEndian(payload[2..4], entryNormX);
+        BinaryPrimitives.WriteUInt16LittleEndian(payload[4..6], entryNormY);
         return EncodeFrame(MessageType.OwnershipChanged, sequence, payload);
     }
 

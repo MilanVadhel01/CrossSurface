@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using CrossSurface.Core.Layout;
 using CrossSurface.Core.StateMachine;
@@ -9,6 +10,7 @@ namespace CrossSurface.App;
 public partial class MainWindow : Window
 {
     private readonly CrossSurfaceCoordinator _coordinator = new();
+    private bool _initializingUi = true;
 
     public MainWindow()
     {
@@ -25,6 +27,12 @@ public partial class MainWindow : Window
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _initializingUi = true;
+        ModeCombo.SelectedIndex = _coordinator.Config.ActiveMode == OperatingMode.PhysicalOverlay ? 0 : 1;
+        AutoBoundaryCheck.IsChecked = _coordinator.Config.EnableBoundarySwitching;
+        UpdateRegionSummary();
+        _initializingUi = false;
+
         try
         {
             _coordinator.StartCaptureEngine();
@@ -67,6 +75,49 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnConfigureLayoutClick(object sender, RoutedEventArgs e)
+    {
+        var editor = new LayoutEditorWindow(
+            _coordinator.Config.OverlayRegion,
+            _coordinator.Config.OverlayPointerGain,
+            _coordinator.AndroidDisplay)
+        {
+            Owner = this
+        };
+
+        editor.ShowDialog();
+        if (editor.Saved)
+        {
+            _coordinator.UpdateOverlayConfig(editor.ResultRect, editor.ResultPointerGain, save: true);
+            UpdateRegionSummary();
+        }
+    }
+
+    private void OnModeSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_initializingUi) return;
+        ApplyModeSettings();
+    }
+
+    private void OnBoundaryCheckChanged(object sender, RoutedEventArgs e)
+    {
+        if (_initializingUi) return;
+        ApplyModeSettings();
+    }
+
+    private void ApplyModeSettings()
+    {
+        var mode = ModeCombo.SelectedIndex == 0 ? OperatingMode.PhysicalOverlay : OperatingMode.SideBySide;
+        bool boundary = AutoBoundaryCheck.IsChecked == true;
+        _coordinator.SetMode(mode, boundary);
+    }
+
+    private void UpdateRegionSummary()
+    {
+        var r = _coordinator.Config.OverlayRegion;
+        RegionInfoText.Text = $"({r.X},{r.Y}) {r.Width}x{r.Height} ({_coordinator.Config.OverlayPointerGain:0.00}x)";
+    }
+
     private void OnToggleClick(object sender, RoutedEventArgs e) => _coordinator.ToggleControl();
 
     private void OnEmergencyClick(object sender, RoutedEventArgs e) => _coordinator.EmergencyRelease();
@@ -87,7 +138,7 @@ public partial class MainWindow : Window
             bool connected = state != OwnershipState.Disconnected;
             ConnectButton.Content = connected ? "Disconnect" : "Connect USB";
             ToggleButton.IsEnabled = connected;
-            TransportInfoText.Text = connected ? "USB ADB (localabstract:crosssurface)" : "USB ADB (Not connected)";
+            TransportInfoText.Text = connected ? "USB ADB (localabstract:crosssurface)" : "USB ADB (Disconnected)";
         });
     }
 
