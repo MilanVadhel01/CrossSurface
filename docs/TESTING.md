@@ -22,8 +22,8 @@
 | 5 | Left / Right / Middle clicks | M1 / M3 | Standard click, back/context, middle behavior works | Passed M1 (TECNO_LI9) / Pending M3 |
 | 6 | Mouse wheel & horizontal scroll | M1 / M3 | Smooth vertical & horizontal scrolling in Android apps | Passed M1 (TECNO_LI9) / Pending M3 |
 | 7 | Click-and-hold + drag-and-drop | M1 / M3 | Icons/sliders/text selection drag cleanly without premature release | Passed M1 (TECNO_LI9) / Pending M3 |
-| 8 | Normal keyboard typing | M1 / M5 | Accurate character input across apps | Passed M1 (TECNO_LI9) / Pending M5 |
-| 9 | Modifier combinations (`Ctrl+C/V/A`, `Alt+Tab`, `Shift+Select`) | M5 | Shortcuts work; releasing/holding across boundary leaves zero stuck keys | Planned |
+| 8 | Normal keyboard typing | M1 / M5 | Accurate character input across apps | Passed M1 & M5 (TECNO_LI9) |
+| 9 | Modifier combinations (`Ctrl+C/V/A`, `Alt+Tab`, `Shift+Select`) | M5 | Shortcuts work; releasing/holding across boundary leaves zero stuck keys | Passed M5 (TECNO_LI9) |
 | 10 | Device disconnection during active input | M2 / M6 | Held buttons/keys released; Windows regains control within timeout | Passed M2 |
 | 11 | Wireless reconnection | M6 | Auto-reconnects on Wi-Fi recovery without restarting apps | Planned |
 | 12 | Emergency release hotkey | M2 | Immediately restores Windows control from any state | Passed M2 |

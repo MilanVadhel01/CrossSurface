@@ -41,10 +41,13 @@ public static class HidKeyMapper
         [0xBF] = 0x38, // VK_OEM_2 (/ ?)
         [0x14] = 0x39, // VK_CAPITAL (CapsLock)
 
-        // Function keys F1-F12 (VK 0x70..0x7B -> HID 0x3A..0x45)
+        // Function keys F1-F24 (VK 0x70..0x87 -> HID 0x3A..0x45, 0x68..0x73)
         [0x70] = 0x3A, [0x71] = 0x3B, [0x72] = 0x3C, [0x73] = 0x3D,
         [0x74] = 0x3E, [0x75] = 0x3F, [0x76] = 0x40, [0x77] = 0x41,
         [0x78] = 0x42, [0x79] = 0x43, [0x7A] = 0x44, [0x7B] = 0x45,
+        [0x7C] = 0x68, [0x7D] = 0x69, [0x7E] = 0x6A, [0x7F] = 0x6B,
+        [0x80] = 0x6C, [0x81] = 0x6D, [0x82] = 0x6E, [0x83] = 0x6F,
+        [0x84] = 0x70, [0x85] = 0x71, [0x86] = 0x72, [0x87] = 0x73,
 
         // System / navigation keys
         [0x2C] = 0x46, // VK_SNAPSHOT (PrintScreen)
@@ -61,7 +64,7 @@ public static class HidKeyMapper
         [0x28] = 0x51, // VK_DOWN
         [0x26] = 0x52, // VK_UP
 
-        // Numpad
+        // Numpad & ISO
         [0x90] = 0x53, // VK_NUMLOCK
         [0x6F] = 0x54, // VK_DIVIDE
         [0x6A] = 0x55, // VK_MULTIPLY
@@ -72,6 +75,7 @@ public static class HidKeyMapper
         [0x67] = 0x5F, [0x68] = 0x60, [0x69] = 0x61,
         [0x60] = 0x62, // VK_NUMPAD0
         [0x6E] = 0x63, // VK_DECIMAL
+        [0xE2] = 0x64, // VK_OEM_102 (ISO backslash)
 
         // App / Menu & Multimedia
         [0x5D] = 0x65, // VK_APPS (Context Menu)
@@ -92,6 +96,12 @@ public static class HidKeyMapper
 
     public static bool TryGetHidUsage(ushort virtualKey, bool isExtended, out byte hidUsage)
     {
+        if (virtualKey == 0x0D && isExtended)
+        {
+            hidUsage = 0x58; // Keypad Enter
+            return true;
+        }
+
         // Generic VK_SHIFT / VK_CONTROL / VK_MENU normalization if ever passed
         ushort normalizedVk = virtualKey switch
         {

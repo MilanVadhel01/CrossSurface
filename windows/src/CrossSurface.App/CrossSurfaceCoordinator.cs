@@ -11,12 +11,13 @@ namespace CrossSurface.App;
 
 /// <summary>
 /// Coordinates Win32 input capture, spatial boundary trackers (Overlay & Side-by-Side),
-/// OwnershipStateMachine, and the active Android transport.
+/// OwnershipStateMachine, clipboard sync, and the active Android transport.
 /// </summary>
 public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 {
     private readonly OwnershipStateMachine _stateMachine = new();
     private readonly WindowsInputCaptureEngine _captureEngine = new();
+    private readonly ClipboardWatcherService _clipboardWatcher = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly OverlayBoundaryTracker _overlayTracker;
     private readonly SideBySideBoundaryTracker _sideTracker;
@@ -55,13 +56,17 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         _captureEngine.EmergencyReleaseRequested += OnEmergencyRelease;
         _captureEngine.ToggleCaptureRequested += OnToggleRequested;
         _captureEngine.DiagnosticLog += msg => LogMessage?.Invoke(msg);
+
+        _clipboardWatcher.LocalClipboardTextChanged += OnLocalClipboardChanged;
+        _clipboardWatcher.DiagnosticLog += msg => LogMessage?.Invoke(msg);
     }
 
     public void StartCaptureEngine()
     {
         _captureEngine.Start();
+        _clipboardWatcher.Start();
         _routingTask = Task.Run(() => RouteEventsLoopAsync(_cts.Token));
-        LogMessage?.Invoke($"Win32 capture started. ActiveMode={_config.ActiveMode}");
+        LogMessage?.Invoke($"Win32 capture & clipboard watcher started. ActiveMode={_config.ActiveMode}");
     }
 
     public void UpdateLayouts(PhysicalRect overlayRect, double overlayGain, SideBySideLayoutConfig sideConfig, bool save = true)
@@ -84,12 +89,13 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         LogMessage?.Invoke($"Layouts saved. Overlay=({overlayRect.X},{overlayRect.Y}) {overlayRect.Width}x{overlayRect.Height}; Side={sideConfig.Edge} ({sideConfig.SensitivityScale:0.00}x)");
     }
 
-    public void SetMode(OperatingMode mode, bool boundaryEnabled)
+    public void SetPreferences(OperatingMode mode, bool boundaryEnabled, bool clipboardSyncEnabled)
     {
         _config.ActiveMode = mode;
         _config.EnableBoundarySwitching = boundaryEnabled;
+        _config.EnableClipboardSync = clipboardSyncEnabled;
         SettingsStore.Save(_config);
-        LogMessage?.Invoke($"Mode={mode}, AutoBoundary={(boundaryEnabled ? "ON" : "OFF")}");
+        LogMessage?.Invoke($"Mode={mode}, AutoBoundary={(boundaryEnabled ? "ON" : "OFF")}, ClipboardSync={(clipboardSyncEnabled ? "ON" : "OFF")}");
     }
 
     public async Task ConnectUsbAsync(CancellationToken ct = default)
@@ -112,9 +118,11 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
             _sideTracker.UpdateConfiguration(ResolveTargetMonitorBounds(), BuildSideConfig(), info);
             AndroidDisplayUpdated?.Invoke(info);
         };
+        usb.ClipboardTextReceived += OnRemoteClipboardReceived;
         usb.Disconnected += reason =>
         {
             _activeSpatialMode = null;
+            _activeAndroidModifiers = HidModifierMask.None;
             _captureEngine.ExitAndroidControl();
             _stateMachine.OnDisconnected(reason);
         };
@@ -127,6 +135,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
     public async Task DisconnectAsync()
     {
         _activeSpatialMode = null;
+        _activeAndroidModifiers = HidModifierMask.None;
         _captureEngine.ExitAndroidControl();
         _stateMachine.OnDisconnected("User disconnected");
 
@@ -155,6 +164,27 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
     public void EmergencyRelease() => OnEmergencyRelease();
 
+    private void OnLocalClipboardChanged(string text)
+    {
+        if (!_config.EnableClipboardSync || _transport is not { IsConnected: true })
+        {
+            return;
+        }
+
+        byte[] frame = ProtocolCodec.EncodeClipboardText(NextSequence(), text);
+        _ = _transport.EnqueueFrameAsync(frame);
+        LogMessage?.Invoke($"Clipboard -> Android ({text.Length} chars)");
+    }
+
+    private void OnRemoteClipboardReceived(string text)
+    {
+        if (!_config.EnableClipboardSync) return;
+        if (_clipboardWatcher.TryApplyRemoteText(text))
+        {
+            LogMessage?.Invoke($"Clipboard <- Android ({text.Length} chars)");
+        }
+    }
+
     private bool HandleSpatialEntryCheck(PhysicalPoint pt)
     {
         if (!_config.EnableBoundarySwitching ||
@@ -174,14 +204,15 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
             var tr = _stateMachine.SwitchToAndroid($"Entered phone overlay at ({pt.X},{pt.Y})");
             if (!tr.Changed) return false;
 
+            HidModifierMask heldMods = _captureEngine.CaptureAndReleaseHeldWindowsModifiers();
             _activeSpatialMode = OperatingMode.PhysicalOverlay;
-            _activeAndroidModifiers = HidModifierMask.None;
+            _activeAndroidModifiers = heldMods;
             _gainRemainderX = 0;
             _gainRemainderY = 0;
 
             _captureEngine.EnterAndroidControl(pt);
             _ = _transport.EnqueueFrameAsync(
-                ProtocolCodec.EncodeOwnershipChanged(NextSequence(), OwnershipTarget.Android, modeFlag: 1, decision.NormX16, decision.NormY16));
+                ProtocolCodec.EncodeOwnershipChanged(NextSequence(), OwnershipTarget.Android, modeFlag: 1, decision.NormX16, decision.NormY16, heldMods));
             return true;
         }
 
@@ -193,14 +224,15 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
             var tr = _stateMachine.SwitchToAndroid($"Crossed {_config.SideEdge} edge at ({pt.X},{pt.Y})");
             if (!tr.Changed) return false;
 
+            HidModifierMask heldMods = _captureEngine.CaptureAndReleaseHeldWindowsModifiers();
             _activeSpatialMode = OperatingMode.SideBySide;
-            _activeAndroidModifiers = HidModifierMask.None;
+            _activeAndroidModifiers = heldMods;
             _gainRemainderX = 0;
             _gainRemainderY = 0;
 
             _captureEngine.EnterAndroidControl(pt);
             _ = _transport.EnqueueFrameAsync(
-                ProtocolCodec.EncodeOwnershipChanged(NextSequence(), OwnershipTarget.Android, modeFlag: 2, decision.EntryNormX16, decision.EntryNormY16));
+                ProtocolCodec.EncodeOwnershipChanged(NextSequence(), OwnershipTarget.Android, modeFlag: 2, decision.EntryNormX16, decision.EntryNormY16, heldMods));
             return true;
         }
 
@@ -212,12 +244,13 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         var result = _stateMachine.SwitchToAndroid("Manual hotkey / UI toggle");
         if (!result.Changed) return;
 
+        HidModifierMask heldMods = _captureEngine.CaptureAndReleaseHeldWindowsModifiers();
         _activeSpatialMode = null;
-        _activeAndroidModifiers = HidModifierMask.None;
+        _activeAndroidModifiers = heldMods;
         _gainRemainderX = 0;
         _gainRemainderY = 0;
         _captureEngine.EnterAndroidControl();
-        _ = _transport?.EnqueueFrameAsync(ProtocolCodec.EncodeOwnershipChanged(NextSequence(), OwnershipTarget.Android, modeFlag: 0));
+        _ = _transport?.EnqueueFrameAsync(ProtocolCodec.EncodeOwnershipChanged(NextSequence(), OwnershipTarget.Android, modeFlag: 0, 0, 0, heldMods));
     }
 
     private void ExitToWindows(string reason, PhysicalPoint? overrideRestore)
@@ -432,6 +465,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         _captureEngine.ExitAndroidControl();
         _cts.Cancel();
         _captureEngine.Dispose();
+        _clipboardWatcher.Dispose();
 
         if (_routingTask != null)
         {

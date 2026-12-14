@@ -84,8 +84,11 @@
                         <ComboBoxItem Content="Physical Overlay Mode" Tag="PhysicalOverlay"/>
                         <ComboBoxItem Content="Side-by-Side Mode" Tag="SideBySide"/>
                     </ComboBox>
-                    <CheckBox x:Name="AutoBoundaryCheck" Content="Enable Automatic Boundary Transition"
-                              Foreground="#38BDF8" VerticalAlignment="Center"
+                    <CheckBox x:Name="AutoBoundaryCheck" Content="Auto Boundary Transition"
+                              Foreground="#38BDF8" VerticalAlignment="Center" Margin="0,0,16,0"
+                              Checked="OnBoundaryCheckChanged" Unchecked="OnBoundaryCheckChanged"/>
+                    <CheckBox x:Name="ClipboardSyncCheck" Content="Sync Clipboard (Win &lt;-&gt; Android)"
+                              Foreground="#A5F3FC" VerticalAlignment="Center"
                               Checked="OnBoundaryCheckChanged" Unchecked="OnBoundaryCheckChanged"/>
                 </WrapPanel>
 

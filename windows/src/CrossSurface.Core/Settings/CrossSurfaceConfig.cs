@@ -6,6 +6,7 @@ public sealed class CrossSurfaceConfig
 {
     public OperatingMode ActiveMode { get; set; } = OperatingMode.PhysicalOverlay;
     public bool EnableBoundarySwitching { get; set; } = true;
+    public bool EnableClipboardSync { get; set; } = true;
 
     public PhysicalRect OverlayRegion { get; set; } = new(160, 140, 320, 720);
     public double OverlayPointerGain { get; set; } = 1.0;

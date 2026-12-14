@@ -8,6 +8,7 @@ public interface ITransportClient : IAsyncDisposable
     AndroidDisplayInfo? DeviceDisplay { get; }
 
     event Action<AndroidDisplayInfo>? DeviceDisplayUpdated;
+    event Action<string>? ClipboardTextReceived;
     event Action<string>? Disconnected;
     event Action<string>? DiagnosticLog;
 

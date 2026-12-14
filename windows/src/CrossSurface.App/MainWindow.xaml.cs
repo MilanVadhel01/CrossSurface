@@ -30,6 +30,7 @@ public partial class MainWindow : Window
         _initializingUi = true;
         ModeCombo.SelectedIndex = _coordinator.Config.ActiveMode == OperatingMode.PhysicalOverlay ? 0 : 1;
         AutoBoundaryCheck.IsChecked = _coordinator.Config.EnableBoundarySwitching;
+        ClipboardSyncCheck.IsChecked = _coordinator.Config.EnableClipboardSync;
         UpdateRegionSummary();
         _initializingUi = false;
 
@@ -106,7 +107,8 @@ public partial class MainWindow : Window
     {
         var mode = ModeCombo.SelectedIndex == 0 ? OperatingMode.PhysicalOverlay : OperatingMode.SideBySide;
         bool boundary = AutoBoundaryCheck.IsChecked == true;
-        _coordinator.SetMode(mode, boundary);
+        bool clipboard = ClipboardSyncCheck.IsChecked == true;
+        _coordinator.SetPreferences(mode, boundary, clipboard);
         UpdateRegionSummary();
     }
 

@@ -102,6 +102,51 @@ public sealed class WindowsInputCaptureEngine : IDisposable
         }
     }
 
+    public HidModifierMask CaptureAndReleaseHeldWindowsModifiers()
+    {
+        (ushort Vk, bool Extended, HidModifierMask Mask)[] modifiers =
+        [
+            (0xA2, false, HidModifierMask.LeftControl),
+            (0xA3, true, HidModifierMask.RightControl),
+            (0xA0, false, HidModifierMask.LeftShift),
+            (0xA1, false, HidModifierMask.RightShift),
+            (0xA4, false, HidModifierMask.LeftAlt),
+            (0xA5, true, HidModifierMask.RightAlt),
+            (0x5B, true, HidModifierMask.LeftGui),
+            (0x5C, true, HidModifierMask.RightGui)
+        ];
+
+        var held = HidModifierMask.None;
+        var inputs = new List<NativeMethods.INPUT>();
+
+        foreach (var (vk, extended, mask) in modifiers)
+        {
+            if ((NativeMethods.GetAsyncKeyState(vk) & 0x8000) != 0)
+            {
+                held |= mask;
+                inputs.Add(new NativeMethods.INPUT
+                {
+                    type = NativeMethods.INPUT_KEYBOARD,
+                    u = new NativeMethods.INPUTUNION
+                    {
+                        ki = new NativeMethods.KEYBDINPUT
+                        {
+                            wVk = vk,
+                            dwFlags = NativeMethods.KEYEVENTF_KEYUP | (extended ? NativeMethods.KEYEVENTF_EXTENDEDKEY : 0)
+                        }
+                    }
+                });
+            }
+        }
+
+        if (inputs.Count > 0)
+        {
+            NativeMethods.SendInput((uint)inputs.Count, inputs.ToArray(), Marshal.SizeOf<NativeMethods.INPUT>());
+        }
+
+        return held;
+    }
+
     public void EnterAndroidControl(PhysicalPoint? exitRestorePoint = null)
     {
         if (_hookThreadId == 0) return;

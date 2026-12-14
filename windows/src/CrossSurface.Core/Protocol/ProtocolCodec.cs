@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using CrossSurface.Core.Input;
@@ -11,6 +12,8 @@ public sealed record ProtocolFrame(MessageType Type, uint Sequence, byte[] Paylo
 public sealed record HelloPayload(string DeviceName, string ClientRole, string ProtocolVersion);
 
 public sealed record DeviceMetricsPayload(int WidthPx, int HeightPx, int Rotation, int DensityDpi, bool UhidAvailable);
+
+public sealed record ClipboardTextPayload(byte[] Sha256, string Text);
 
 public static class ProtocolCodec
 {
@@ -132,19 +135,43 @@ public static class ProtocolCodec
         OwnershipTarget target,
         byte modeFlag = 0,
         ushort entryNormX = 0,
-        ushort entryNormY = 0)
+        ushort entryNormY = 0,
+        HidModifierMask initialModifiers = HidModifierMask.None)
     {
-        Span<byte> payload = stackalloc byte[6];
+        Span<byte> payload = stackalloc byte[7];
         payload[0] = (byte)target;
         payload[1] = modeFlag;
         BinaryPrimitives.WriteUInt16LittleEndian(payload[2..4], entryNormX);
         BinaryPrimitives.WriteUInt16LittleEndian(payload[4..6], entryNormY);
+        payload[6] = (byte)initialModifiers;
         return EncodeFrame(MessageType.OwnershipChanged, sequence, payload);
     }
 
     public static byte[] EncodeReleaseAll(uint sequence) => EncodeFrame(MessageType.ReleaseAll, sequence, ReadOnlySpan<byte>.Empty);
 
     public static byte[] EncodeHeartbeat(uint sequence) => EncodeFrame(MessageType.Heartbeat, sequence, ReadOnlySpan<byte>.Empty);
+
+    public static byte[] EncodeClipboardText(uint sequence, string text)
+    {
+        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+        byte[] hash = SHA256.HashData(utf8);
+        byte[] payload = new byte[32 + utf8.Length];
+        hash.CopyTo(payload, 0);
+        utf8.CopyTo(payload, 32);
+        return EncodeFrame(MessageType.ClipboardText, sequence, payload);
+    }
+
+    public static ClipboardTextPayload DecodeClipboardText(ReadOnlySpan<byte> payload)
+    {
+        if (payload.Length < 32)
+        {
+            throw new InvalidDataException("ClipboardText payload missing SHA-256 header.");
+        }
+
+        byte[] hash = payload[..32].ToArray();
+        string text = Encoding.UTF8.GetString(payload[32..]);
+        return new ClipboardTextPayload(hash, text);
+    }
 
     public static DeviceMetricsPayload DecodeDeviceMetrics(ReadOnlySpan<byte> payload)
     {

@@ -53,4 +53,20 @@ public sealed class ProtocolCodecTests
 
         await Assert.ThrowsAsync<InvalidDataException>(() => ProtocolCodec.ReadFrameAsync(ms, CancellationToken.None));
     }
+
+    [Fact]
+    public async Task RoundTrip_ClipboardText_PreservesUtf8AndSha256()
+    {
+        const string sample = "Hello CrossSurface 📋 123";
+        byte[] bytes = ProtocolCodec.EncodeClipboardText(99, sample);
+        using var ms = new MemoryStream(bytes);
+
+        ProtocolFrame? frame = await ProtocolCodec.ReadFrameAsync(ms, CancellationToken.None);
+
+        Assert.NotNull(frame);
+        Assert.Equal(MessageType.ClipboardText, frame!.Type);
+        var decoded = ProtocolCodec.DecodeClipboardText(frame.Payload);
+        Assert.Equal(sample, decoded.Text);
+        Assert.Equal(32, decoded.Sha256.Length);
+    }
 }

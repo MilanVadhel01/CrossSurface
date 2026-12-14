@@ -37,6 +37,7 @@ public sealed class AdbUsbTransportClient : ITransportClient
     public AndroidDisplayInfo? DeviceDisplay { get; private set; }
 
     public event Action<AndroidDisplayInfo>? DeviceDisplayUpdated;
+    public event Action<string>? ClipboardTextReceived;
     public event Action<string>? Disconnected;
     public event Action<string>? DiagnosticLog;
 
@@ -201,6 +202,12 @@ public sealed class AdbUsbTransportClient : ITransportClient
                         DeviceDisplay = info;
                         DeviceDisplayUpdated?.Invoke(info);
                         DiagnosticLog?.Invoke($"Android display: {info.WidthPx}x{info.HeightPx} rot={info.Rotation} dpi={info.DensityDpi} uhid={m.UhidAvailable}");
+                        break;
+                    }
+                    case MessageType.ClipboardText:
+                    {
+                        var clip = ProtocolCodec.DecodeClipboardText(frame.Payload);
+                        ClipboardTextReceived?.Invoke(clip.Text);
                         break;
                     }
                 }
