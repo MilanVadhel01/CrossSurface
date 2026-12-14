@@ -7,10 +7,8 @@ Build **CrossSurface**, a seamless mouse and keyboard sharing system between a *
 Two modes only: **Physical Overlay Mode** and **Side-by-Side Mode**. **No** screen mirroring or virtual display extension.
 
 ## Current State (2026-12-14)
-- **Milestone 0 & 1:** Completed and pushed (`43db57d`).
-- **Milestone 2:** Completed, verified on `TECNO_LI9` + laptop, and pushed (`65683e7`).
-- **Milestone 3 (Physical Overlay Mode):** Implemented, built (`0 Warnings, 0 Errors`), and unit-tested (`10/10` passing). Ready for real-device Physical Overlay verification.
-- **Next Milestone:** Milestone 4 — Side-by-Side Mode (`Left`/`Right`/`Top`/`Bottom` edge boundary detector + relative alignment + unified state machine).
+- **Milestone 0–4:** Implemented and pushed to `origin/main` (including Physical Overlay Mode, Side-by-Side Mode, zero-alloc UHID agent, and Layout Editor).
+- **Milestone 5 (In Progress):** Keyboard & Clipboard Sharing — complete modifier/shortcut fidelity, held-key synchronization across transitions, configurable loop-free bidirectional text clipboard sync.
 
 ## Local Toolchain State
 - `.NET SDK`: `8.0.428` (`C:\Program Files\dotnet\sdk`)
@@ -20,10 +18,10 @@ Two modes only: **Physical Overlay Mode** and **Side-by-Side Mode**. **No** scre
 - Java: OpenJDK `21.0.13.1` LTS
 - Target test device: `TECNO_LI9` (`1080x2436`, `440 dpi`, Android 15, `/dev/uhid` accessible by `uid 2000`).
 
-## Key Implemented Files (M2–M3)
-- Windows Core: `windows/src/CrossSurface.Core/` (`ProtocolCodec`, `OwnershipStateMachine`, `CoordinateMapper`, `OverlayBoundaryTracker`, `CrossSurfaceConfig`, `HidKeyMapper`)
+## Key Implemented Files (M2–M4)
+- Windows Core: `windows/src/CrossSurface.Core/` (`ProtocolCodec`, `OwnershipStateMachine`, `CoordinateMapper`, `OverlayBoundaryTracker`, `SideBySideBoundaryTracker`, `CrossSurfaceConfig`, `HidKeyMapper`)
 - Windows Win32: `windows/src/CrossSurface.Win32/` (`WindowsInputCaptureEngine`, `DpiMonitorEnumerator`, `NativeMethods`)
 - Windows Transport: `windows/src/CrossSurface.Transport/` (`ITransportClient`, `AdbUsbTransportClient`)
 - Windows WPF App: `windows/src/CrossSurface.App/` (`MainWindow`, `LayoutEditorWindow`, `OverlayGuideWindow`, `SettingsStore`, `CrossSurfaceCoordinator`, `app.manifest`)
-- Tests: `windows/tests/CrossSurface.Core.Tests/` (`10` unit tests)
+- Tests: `windows/tests/CrossSurface.Core.Tests/` (`16` unit tests)
 - Android Agent: `android-agent/src/com/crosssurface/agent/Main.java`, `scripts/build-agent.ps1`

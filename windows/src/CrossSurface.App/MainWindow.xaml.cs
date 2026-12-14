@@ -77,10 +77,7 @@ public partial class MainWindow : Window
 
     private void OnConfigureLayoutClick(object sender, RoutedEventArgs e)
     {
-        var editor = new LayoutEditorWindow(
-            _coordinator.Config.OverlayRegion,
-            _coordinator.Config.OverlayPointerGain,
-            _coordinator.AndroidDisplay)
+        var editor = new LayoutEditorWindow(_coordinator.Config, _coordinator.AndroidDisplay)
         {
             Owner = this
         };
@@ -88,7 +85,7 @@ public partial class MainWindow : Window
         editor.ShowDialog();
         if (editor.Saved)
         {
-            _coordinator.UpdateOverlayConfig(editor.ResultRect, editor.ResultPointerGain, save: true);
+            _coordinator.UpdateLayouts(editor.ResultRect, editor.ResultPointerGain, editor.ResultSideConfig, save: true);
             UpdateRegionSummary();
         }
     }
@@ -110,12 +107,20 @@ public partial class MainWindow : Window
         var mode = ModeCombo.SelectedIndex == 0 ? OperatingMode.PhysicalOverlay : OperatingMode.SideBySide;
         bool boundary = AutoBoundaryCheck.IsChecked == true;
         _coordinator.SetMode(mode, boundary);
+        UpdateRegionSummary();
     }
 
     private void UpdateRegionSummary()
     {
-        var r = _coordinator.Config.OverlayRegion;
-        RegionInfoText.Text = $"({r.X},{r.Y}) {r.Width}x{r.Height} ({_coordinator.Config.OverlayPointerGain:0.00}x)";
+        if (_coordinator.Config.ActiveMode == OperatingMode.SideBySide)
+        {
+            RegionInfoText.Text = $"{_coordinator.Config.SideEdge} Edge ({(int)Math.Round(_coordinator.Config.SideEdgeSpanRatio * 100)}% span, {_coordinator.Config.SideSensitivityScale:0.00}x)";
+        }
+        else
+        {
+            var r = _coordinator.Config.OverlayRegion;
+            RegionInfoText.Text = $"({r.X},{r.Y}) {r.Width}x{r.Height} ({_coordinator.Config.OverlayPointerGain:0.00}x)";
+        }
     }
 
     private void OnToggleClick(object sender, RoutedEventArgs e) => _coordinator.ToggleControl();

@@ -52,7 +52,7 @@
                     <TextBlock x:Name="DisplayInfoText" Text="Unknown" FontSize="12" Margin="0,3,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="2">
-                    <TextBlock Text="ACTIVE OVERLAY REGION" FontSize="10" Foreground="#94A3B8" FontWeight="SemiBold"/>
+                    <TextBlock Text="ACTIVE LAYOUT" FontSize="10" Foreground="#94A3B8" FontWeight="SemiBold"/>
                     <TextBlock x:Name="RegionInfoText" Text="-" FontSize="12" Margin="0,3,0,0"/>
                 </StackPanel>
                 <StackPanel Grid.Column="3">
@@ -82,7 +82,7 @@
                     <TextBlock Text="Mode:" VerticalAlignment="Center" Foreground="#CBD5E1" Margin="0,0,8,0"/>
                     <ComboBox x:Name="ModeCombo" Width="170" SelectionChanged="OnModeSelectionChanged" Margin="0,0,16,0">
                         <ComboBoxItem Content="Physical Overlay Mode" Tag="PhysicalOverlay"/>
-                        <ComboBoxItem Content="Side-by-Side Mode (M4)" Tag="SideBySide"/>
+                        <ComboBoxItem Content="Side-by-Side Mode" Tag="SideBySide"/>
                     </ComboBox>
                     <CheckBox x:Name="AutoBoundaryCheck" Content="Enable Automatic Boundary Transition"
                               Foreground="#38BDF8" VerticalAlignment="Center"

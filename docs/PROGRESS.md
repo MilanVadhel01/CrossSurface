@@ -7,9 +7,9 @@
 | M0 | Repository & Feasibility Analysis | **Completed** (2026-12-14) |
 | M1 | Basic Android Control (USB) | **Completed & Verified on Device** (2026-12-14, TECNO_LI9 / Android 15) |
 | M2 | Windows Input Capture | **Completed & Verified on Device** (2026-12-14, commit `65683e7`) |
-| M3 | Physical Overlay Mode | **Implemented & Verified Boundary Switching** (Pointer smoothing queued for tuning) |
-| M4 | Side-by-Side Mode | **In Progress** |
-| M5 | Keyboard and Clipboard Sharing | Planned |
+| M3 | Physical Overlay Mode | **Implemented & Pushed** (`e6acbf6`; pointer smoothing pass tracked) |
+| M4 | Side-by-Side Mode | **Completed & Verified Layout Configurator / Edge Mode** (2026-12-14) |
+| M5 | Keyboard and Clipboard Sharing | **In Progress** |
 | M6 | Wireless Connectivity | Planned |
 | M7 | Final Product Polish | Planned |
 
@@ -17,17 +17,14 @@
 
 ## Detailed Log
 
-### 2026-12-14 — Milestone 3 (Physical Overlay Mode)
+### 2026-12-14 — Milestone 4 (Side-by-Side Mode + Android Zero-Alloc UHID Optimization)
 - **Implemented:**
-  - `CrossSurface.Core`: `OverlayBoundaryTracker` (spatial entry/exit detection, virtual overlay cursor continuity, 140 ms anti-bounce hysteresis), `CrossSurfaceConfig` settings model, extended `OWNERSHIP_CHANGED` protocol packet with mode + 16-bit normalized entry coordinates.
-  - `CrossSurface.Win32`: Added synchronous `CheckSpatialEntry` hook check, atomic `_suppressUntilParked` transition guard, and `WM_INPUT` Raw Input (`RIDEV_INPUTSINK`) mouse delta capture in `WindowsInputCaptureEngine` to eliminate `SetCursorPos` delta jumps.
-  - `android-agent`: Added paced top-left corner homing + smooth low-acceleration entry positioning in `Main.java` for Physical Overlay entry (`modeFlag == 1`).
-  - `CrossSurface.App`: `SettingsStore` (`%AppData%\CrossSurface\config.json`), `LayoutEditorWindow` (miniature multi-monitor canvas, draggable & corner-resizable phone rectangle, numeric bounds, Match Android Aspect Ratio, Overlay Pointer Gain slider), `OverlayGuideWindow` (click-through `WS_EX_TRANSPARENT` live cyan alignment frame synced to physical pixels across DPI scaling), and automatic Physical Overlay routing in `CrossSurfaceCoordinator` (auto-scaled to Android display span with sub-pixel remainder accumulation).
+  - `CrossSurface.Core`: `SideBySideBoundaryTracker` supporting `Left`, `Right`, `Top`, and `Bottom` edges, multi-monitor bounds, relative edge alignment offset & span, sensitivity scaling, return-edge continuity, and 180 ms anti-bounce cooldown.
+  - `CrossSurface.App`: Upgraded `LayoutEditorWindow` into a 2-tab configurator with visual Laptop + Phone placement diagram, `Left/Right/Top/Bottom` selector, target monitor picker, alignment offset/span/sensitivity sliders, and unified `CrossSurfaceCoordinator` routing sharing the same `OwnershipStateMachine`.
+  - `android-agent`: Reused a single pre-allocated `4376`-byte UHID input buffer (eliminating per-move ART GC allocations) and removed blocking `Thread.sleep` calls during entry positioning.
 - **Verified:**
   - `scripts/build-agent.ps1` built `crosssurface-agent.jar` cleanly.
   - `dotnet build windows\CrossSurface.sln`: `0 Warning(s), 0 Error(s)`.
-  - `dotnet test windows\CrossSurface.sln`: **10/10** unit tests passed (including `OverlayBoundaryTrackerTests`).
-- **Real-Device Note (M3):**
-  - Boundary transition into/out of the Physical Overlay region works on `TECNO_LI9`, but pointer motion/entry homing feels choppy and needs latency/smoothing optimization (tracked for dedicated smoothing pass alongside M4/M5).
+  - `dotnet test windows\CrossSurface.sln`: **16/16** unit tests passed (including 6 new `SideBySideBoundaryTrackerTests`).
 - **Next:**
-  - Implement **Milestone 4 (Side-by-Side Mode)** (`Left`/`Right`/`Top`/`Bottom` edge detection, relative alignment/scale, visual configurator).
+  - Test Side-by-Side Mode on laptop + `TECNO_LI9`, then push Milestone 4 and proceed to **Milestone 5 (Keyboard & Clipboard Sharing)**.

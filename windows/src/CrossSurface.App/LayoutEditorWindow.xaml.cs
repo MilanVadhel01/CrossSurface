@@ -3,8 +3,8 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Shapes;
 using CrossSurface.Core.Layout;
+using CrossSurface.Core.Settings;
 using CrossSurface.Win32;
 
 namespace CrossSurface.App;
@@ -17,42 +17,68 @@ public partial class LayoutEditorWindow : Window
     private PhysicalRect _phoneRect;
     private double _pointerGain;
 
+    private SideEdge _sideEdge;
+    private string _sideMonitorDevice;
+    private double _sideOffsetRatio;
+    private double _sideSpanRatio;
+    private double _sideSensitivity;
+
     private double _scale = 0.25;
     private double _offsetX;
     private double _offsetY;
-    private bool _suppressTextEvents;
+    private bool _suppressUiEvents = true;
 
     private Border? _phoneVisual;
     private OverlayGuideWindow? _guideWindow;
 
     public PhysicalRect ResultRect => _phoneRect;
     public double ResultPointerGain => _pointerGain;
+    public SideBySideLayoutConfig ResultSideConfig =>
+        new(_sideMonitorDevice, _sideEdge, _sideOffsetRatio, _sideSpanRatio, _sideSensitivity);
     public bool Saved { get; private set; }
 
-    public LayoutEditorWindow(PhysicalRect initialRect, double initialGain, AndroidDisplayInfo? androidDisplay)
+    public LayoutEditorWindow(CrossSurfaceConfig config, AndroidDisplayInfo? androidDisplay)
     {
         InitializeComponent();
         _monitors = DpiMonitorEnumerator.GetMonitors();
         _androidDisplay = androidDisplay;
-        _phoneRect = initialRect;
-        _pointerGain = Math.Clamp(initialGain, 0.3, 2.5);
+        _phoneRect = config.OverlayRegion;
+        _pointerGain = Math.Clamp(config.OverlayPointerGain, 0.3, 2.5);
+
+        _sideEdge = config.SideEdge;
+        _sideMonitorDevice = config.SideTargetMonitor;
+        _sideOffsetRatio = Math.Clamp(config.SideAlignmentOffsetRatio, 0.0, 0.85);
+        _sideSpanRatio = Math.Clamp(config.SideEdgeSpanRatio, 0.15, 1.0);
+        _sideSensitivity = Math.Clamp(config.SideSensitivityScale, 0.4, 2.5);
 
         ComputeVirtualBounds();
 
         Loaded += (_, _) =>
         {
-            _suppressTextEvents = true;
+            _suppressUiEvents = true;
+
+            ModeTabs.SelectedIndex = config.ActiveMode == OperatingMode.SideBySide ? 1 : 0;
+
             GainSlider.Value = _pointerGain;
             GainValueText.Text = $"{_pointerGain:0.00}x";
             UpdateNumericBoxes();
-            _suppressTextEvents = false;
 
             if (_androidDisplay != null)
             {
                 PhoneMetaText.Text = $"Phone Display: {_androidDisplay.WidthPx}x{_androidDisplay.HeightPx} ({_androidDisplay.DensityDpi} dpi, {_androidDisplay.Rotation})";
             }
 
+            PopulateMonitorsCombo();
+            SetEdgeRadio(_sideEdge);
+            SideOffsetSlider.Value = _sideOffsetRatio;
+            SideSpanSlider.Value = _sideSpanRatio;
+            SideSensSlider.Value = _sideSensitivity;
+            UpdateSideValueLabels();
+
+            _suppressUiEvents = false;
+
             RenderCanvas();
+            RenderSidePreview();
         };
 
         Closing += (_, _) =>
@@ -60,6 +86,39 @@ public partial class LayoutEditorWindow : Window
             _guideWindow?.Close();
             _guideWindow = null;
         };
+    }
+
+    private void PopulateMonitorsCombo()
+    {
+        MonitorCombo.Items.Clear();
+        int selectedIdx = 0;
+        for (int i = 0; i < _monitors.Count; i++)
+        {
+            var m = _monitors[i];
+            MonitorCombo.Items.Add(new ComboBoxItem
+            {
+                Content = $"{(m.IsPrimary ? "Primary" : $"Monitor {i + 1}")} ({m.Bounds.Width}x{m.Bounds.Height})",
+                Tag = m.DeviceName
+            });
+            if (string.Equals(m.DeviceName, _sideMonitorDevice, StringComparison.OrdinalIgnoreCase) ||
+                (string.IsNullOrEmpty(_sideMonitorDevice) && m.IsPrimary))
+            {
+                selectedIdx = i;
+                _sideMonitorDevice = m.DeviceName;
+            }
+        }
+        if (MonitorCombo.Items.Count > 0)
+        {
+            MonitorCombo.SelectedIndex = selectedIdx;
+        }
+    }
+
+    private void SetEdgeRadio(SideEdge edge)
+    {
+        EdgeLeftRadio.IsChecked = edge == SideEdge.Left;
+        EdgeRightRadio.IsChecked = edge == SideEdge.Right;
+        EdgeTopRadio.IsChecked = edge == SideEdge.Top;
+        EdgeBottomRadio.IsChecked = edge == SideEdge.Bottom;
     }
 
     private void ComputeVirtualBounds()
@@ -78,6 +137,7 @@ public partial class LayoutEditorWindow : Window
     }
 
     private void OnCanvasSizeChanged(object sender, SizeChangedEventArgs e) => RenderCanvas();
+    private void OnSideCanvasSizeChanged(object sender, SizeChangedEventArgs e) => RenderSidePreview();
 
     private void RenderCanvas()
     {
@@ -126,6 +186,146 @@ public partial class LayoutEditorWindow : Window
         BuildPhoneVisual();
         PositionPhoneVisual();
         SyncGuideWindow();
+    }
+
+    private void RenderSidePreview()
+    {
+        double cw = SidePreviewCanvas.ActualWidth;
+        double ch = SidePreviewCanvas.ActualHeight;
+        if (cw <= 40 || ch <= 40) return;
+
+        SidePreviewCanvas.Children.Clear();
+
+        double laptopW = cw * 0.44;
+        double laptopH = laptopW * (9.0 / 16.0);
+        if (laptopH > ch * 0.48)
+        {
+            laptopH = ch * 0.48;
+            laptopW = laptopH * (16.0 / 9.0);
+        }
+
+        double lx = (cw - laptopW) / 2.0;
+        double ly = (ch - laptopH) / 2.0;
+
+        var laptop = new Border
+        {
+            Width = laptopW,
+            Height = laptopH,
+            Background = new SolidColorBrush(Color.FromRgb(15, 23, 42)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(59, 130, 246)),
+            BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(6),
+            Child = new TextBlock
+            {
+                Text = "LAPTOP",
+                Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+                FontWeight = FontWeights.Bold,
+                FontSize = 12,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        Canvas.SetLeft(laptop, lx);
+        Canvas.SetTop(laptop, ly);
+        SidePreviewCanvas.Children.Add(laptop);
+
+        double effectiveSpan = Math.Clamp(_sideSpanRatio, 0.15, 1.0 - _sideOffsetRatio);
+        double phoneW, phoneH, px, py, barX, barY, barW, barH;
+        const double gap = 14.0;
+
+        if (_sideEdge is SideEdge.Left or SideEdge.Right)
+        {
+            phoneH = Math.Max(46, laptopH * effectiveSpan);
+            phoneW = Math.Max(34, phoneH * 0.46);
+            py = ly + laptopH * _sideOffsetRatio;
+            px = _sideEdge == SideEdge.Left ? lx - gap - phoneW : lx + laptopW + gap;
+
+            barW = 4;
+            barH = phoneH;
+            barX = _sideEdge == SideEdge.Left ? lx - 2 : lx + laptopW - 2;
+            barY = py;
+        }
+        else
+        {
+            phoneW = Math.Max(64, laptopW * effectiveSpan);
+            phoneH = Math.Max(38, phoneW * 0.45);
+            px = lx + laptopW * _sideOffsetRatio;
+            py = _sideEdge == SideEdge.Top ? ly - gap - phoneH : ly + laptopH + gap;
+
+            barW = phoneW;
+            barH = 4;
+            barX = px;
+            barY = _sideEdge == SideEdge.Top ? ly - 2 : ly + laptopH - 2;
+        }
+
+        var sharedEdgeBar = new Border
+        {
+            Width = barW,
+            Height = barH,
+            Background = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+            CornerRadius = new CornerRadius(2)
+        };
+        Canvas.SetLeft(sharedEdgeBar, barX);
+        Canvas.SetTop(sharedEdgeBar, barY);
+        SidePreviewCanvas.Children.Add(sharedEdgeBar);
+
+        var phone = new Border
+        {
+            Width = phoneW,
+            Height = phoneH,
+            Background = new SolidColorBrush(Color.FromArgb(72, 56, 189, 248)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+            BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(6),
+            Child = new TextBlock
+            {
+                Text = "PHONE",
+                Foreground = new SolidColorBrush(Color.FromRgb(224, 242, 254)),
+                FontWeight = FontWeights.Bold,
+                FontSize = 11,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        Canvas.SetLeft(phone, px);
+        Canvas.SetTop(phone, py);
+        SidePreviewCanvas.Children.Add(phone);
+    }
+
+    private void OnSideOptionChanged(object sender, RoutedEventArgs e)
+    {
+        if (_suppressUiEvents || !IsLoaded) return;
+        if (EdgeLeftRadio.IsChecked == true) _sideEdge = SideEdge.Left;
+        else if (EdgeRightRadio.IsChecked == true) _sideEdge = SideEdge.Right;
+        else if (EdgeTopRadio.IsChecked == true) _sideEdge = SideEdge.Top;
+        else if (EdgeBottomRadio.IsChecked == true) _sideEdge = SideEdge.Bottom;
+        RenderSidePreview();
+    }
+
+    private void OnSideMonitorChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressUiEvents || !IsLoaded) return;
+        if (MonitorCombo.SelectedItem is ComboBoxItem item && item.Tag is string dev)
+        {
+            _sideMonitorDevice = dev;
+        }
+    }
+
+    private void OnSideSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (_suppressUiEvents || !IsLoaded) return;
+        _sideOffsetRatio = Math.Round(SideOffsetSlider.Value, 2);
+        _sideSpanRatio = Math.Round(Math.Min(SideSpanSlider.Value, 1.0 - _sideOffsetRatio), 2);
+        _sideSensitivity = Math.Round(SideSensSlider.Value, 2);
+        UpdateSideValueLabels();
+        RenderSidePreview();
+    }
+
+    private void UpdateSideValueLabels()
+    {
+        SideOffsetText.Text = $"{(int)Math.Round(_sideOffsetRatio * 100)}%";
+        SideSpanText.Text = $"{(int)Math.Round(_sideSpanRatio * 100)}%";
+        SideSensText.Text = $"{_sideSensitivity:0.00}x";
     }
 
     private void BuildPhoneVisual()
@@ -245,9 +445,9 @@ public partial class LayoutEditorWindow : Window
     {
         PositionPhoneVisual();
         SyncGuideWindow();
-        _suppressTextEvents = true;
+        _suppressUiEvents = true;
         UpdateNumericBoxes();
-        _suppressTextEvents = false;
+        _suppressUiEvents = false;
     }
 
     private void UpdateNumericBoxes()
@@ -260,7 +460,7 @@ public partial class LayoutEditorWindow : Window
 
     private void OnNumericBoxChanged(object sender, TextChangedEventArgs e)
     {
-        if (_suppressTextEvents) return;
+        if (_suppressUiEvents || !IsLoaded) return;
         if (!int.TryParse(BoxX.Text, out int x) ||
             !int.TryParse(BoxY.Text, out int y) ||
             !int.TryParse(BoxW.Text, out int w) ||
@@ -304,7 +504,7 @@ public partial class LayoutEditorWindow : Window
 
     private void OnGainChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_suppressTextEvents) return;
+        if (_suppressUiEvents || !IsLoaded) return;
         _pointerGain = Math.Round(e.NewValue, 2);
         GainValueText.Text = $"{_pointerGain:0.00}x";
     }
@@ -324,10 +524,7 @@ public partial class LayoutEditorWindow : Window
         }
     }
 
-    private void SyncGuideWindow()
-    {
-        _guideWindow?.UpdateBounds(_phoneRect);
-    }
+    private void SyncGuideWindow() => _guideWindow?.UpdateBounds(_phoneRect);
 
     private PhysicalRect ClampToVirtualBounds(PhysicalRect rect)
     {
