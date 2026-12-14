@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Threading.Channels;
 using CrossSurface.Core.Input;
 using CrossSurface.Core.Layout;
+using CrossSurface.Core.Settings;
 
 namespace CrossSurface.Win32;
 
@@ -43,6 +44,8 @@ public sealed class WindowsInputCaptureEngine : IDisposable
     public ChannelReader<CapturedInputEvent> Events => _events.Reader;
 
     public bool IsCapturingToAndroid => _isCapturingToAndroid;
+
+    public EmergencyHotkeyPreset EmergencyHotkey { get; set; } = EmergencyHotkeyPreset.CtrlAltShiftEsc;
 
     /// <summary>
     /// Fast O(1) synchronous predicate evaluated on Windows mouse movement when Windows owns input.
@@ -492,16 +495,16 @@ public sealed class WindowsInputCaptureEngine : IDisposable
         bool isUp = msg is NativeMethods.WM_KEYUP or NativeMethods.WM_SYSKEYUP;
 
         // Evaluate safety & mode hotkeys BEFORE any Android forwarding.
-        if (isDown && AreCtrlAltShiftHeld())
+        if (isDown)
         {
-            if (info.vkCode == NativeMethods.VK_ESCAPE)
+            if (IsEmergencyHotkeyPressed(info.vkCode))
             {
                 ExitAndroidControl();
                 EmergencyReleaseRequested?.Invoke();
                 return new IntPtr(1);
             }
 
-            if (info.vkCode == NativeMethods.VK_A)
+            if (AreCtrlAltShiftHeld() && info.vkCode == NativeMethods.VK_A)
             {
                 _suppressNextToggleKeyUp = true;
                 ToggleCaptureRequested?.Invoke();
@@ -533,6 +536,20 @@ public sealed class WindowsInputCaptureEngine : IDisposable
         }
 
         return NativeMethods.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+    }
+
+    private bool IsEmergencyHotkeyPressed(uint vkCode)
+    {
+        bool ctrl = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
+        bool alt = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MENU) & 0x8000) != 0;
+        bool shift = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_SHIFT) & 0x8000) != 0;
+
+        return EmergencyHotkey switch
+        {
+            EmergencyHotkeyPreset.CtrlAltPause => ctrl && alt && vkCode == NativeMethods.VK_PAUSE,
+            EmergencyHotkeyPreset.CtrlShiftF12 => ctrl && shift && vkCode == NativeMethods.VK_F12,
+            _ => ctrl && alt && shift && vkCode == NativeMethods.VK_ESCAPE
+        };
     }
 
     private static bool AreCtrlAltShiftHeld()

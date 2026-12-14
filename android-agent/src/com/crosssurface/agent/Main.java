@@ -109,6 +109,7 @@ public final class Main {
     private int txSequence = 1;
     private int displayWidth = 1080;
     private int displayHeight = 2400;
+    private int displayRotation = 0;
     private final byte[] uhidInputBuf = new byte[UHID_EVENT_SIZE];
     private final ByteBuffer uhidInputView = ByteBuffer.wrap(uhidInputBuf).order(ByteOrder.LITTLE_ENDIAN);
     private final Object txLock = new Object();
@@ -343,6 +344,7 @@ public final class Main {
         final boolean[] sessionActive = new boolean[] { true };
 
         Thread clipThread = startClipboardPoller(out, aesSessionKey, sessionActive);
+        Thread metricsThread = startMetricsWatcher(out, aesSessionKey, sessionActive);
 
         try {
             while (true) {
@@ -405,7 +407,31 @@ public final class Main {
         } finally {
             sessionActive[0] = false;
             clipThread.interrupt();
+            metricsThread.interrupt();
         }
+    }
+
+    private Thread startMetricsWatcher(BufferedOutputStream out, byte[] aesKey, boolean[] sessionActive) {
+        Thread t = new Thread(() -> {
+            while (sessionActive[0] && !Thread.currentThread().isInterrupted()) {
+                try {
+                    Thread.sleep(900);
+                    int prevW = displayWidth;
+                    int prevH = displayHeight;
+                    int prevRot = displayRotation;
+                    refreshDisplayMetrics();
+                    if (displayWidth != prevW || displayHeight != prevH || displayRotation != prevRot) {
+                        sendDeviceMetrics(out, aesKey);
+                    }
+                } catch (InterruptedException ie) {
+                    break;
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "CrossSurface-MetricsWatcher");
+        t.setDaemon(true);
+        t.start();
+        return t;
     }
 
     private static byte[] readPlainFrameBytes(DataInputStream in) throws IOException {
@@ -547,6 +573,7 @@ public final class Main {
                 Class<?> diClass = info.getClass();
                 displayWidth = diClass.getField("logicalWidth").getInt(info);
                 displayHeight = diClass.getField("logicalHeight").getInt(info);
+                displayRotation = diClass.getField("rotation").getInt(info);
             }
         } catch (Throwable ignored) {
         }
@@ -572,6 +599,7 @@ public final class Main {
         }
         displayWidth = width;
         displayHeight = height;
+        displayRotation = rotation;
 
         ByteBuffer buf = ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN);
         buf.putShort((short) width);

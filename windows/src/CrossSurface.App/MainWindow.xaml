@@ -92,6 +92,8 @@
                             Padding="12,8" Margin="0,0,8,0" Background="#475569" Foreground="White" BorderThickness="0" IsEnabled="False"/>
                     <Button x:Name="LayoutButton" Content="Configure Layout..." Click="OnConfigureLayoutClick"
                             Padding="14,8" Margin="0,0,8,0" Background="#0284C7" Foreground="White" BorderThickness="0" FontWeight="SemiBold"/>
+                    <Button x:Name="SettingsButton" Content="Settings..." Click="OnSettingsClick"
+                            Padding="12,8" Margin="0,0,8,0" Background="#334155" Foreground="White" BorderThickness="0" FontWeight="SemiBold"/>
                     <Button x:Name="ToggleButton" Content="Manual Toggle" Click="OnToggleClick"
                             Padding="12,8" Margin="0,0,8,0" Background="#334155" Foreground="White" BorderThickness="0" IsEnabled="False"/>
                     <Button x:Name="EmergencyButton" Content="Emergency Release" Click="OnEmergencyClick"
@@ -115,7 +117,8 @@
                               Checked="OnPreferenceChanged" Unchecked="OnPreferenceChanged"/>
                 </WrapPanel>
 
-                <TextBlock Text="Hotkeys:  Ctrl+Alt+Shift+A (Manual Toggle)   |   Ctrl+Alt+Shift+Esc (Emergency Release)"
+                <TextBlock x:Name="HotkeyHintText"
+                           Text="Hotkeys:  Ctrl+Alt+Shift+A (Manual Toggle)   |   Ctrl+Alt+Shift+Esc (Emergency Release)"
                            FontSize="11" Foreground="#94A3B8"/>
             </StackPanel>
         </Border>

@@ -3,7 +3,7 @@ using System.Windows.Threading;
 
 namespace CrossSurface.App;
 
-public partial class App : Application
+public partial class App : System.Windows.Application
 {
     public App()
     {
@@ -12,7 +12,7 @@ public partial class App : Application
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        MessageBox.Show(
+        System.Windows.MessageBox.Show(
             $"Unexpected UI error:\n{e.Exception.Message}\n\n{e.Exception.StackTrace}",
             "CrossSurface Error",
             MessageBoxButton.OK,

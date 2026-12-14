@@ -1,10 +1,13 @@
 using System.ComponentModel;
+using System.Drawing;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using CrossSurface.Core.Layout;
+using CrossSurface.Core.Settings;
 using CrossSurface.Core.StateMachine;
 using CrossSurface.Transport;
+using WinForms = System.Windows.Forms;
 
 namespace CrossSurface.App;
 
@@ -12,7 +15,9 @@ public partial class MainWindow : Window
 {
     private readonly CrossSurfaceCoordinator _coordinator = new();
     private readonly HashSet<string> _discoveredHosts = new(StringComparer.OrdinalIgnoreCase);
+    private WinForms.NotifyIcon? _trayIcon;
     private bool _initializingUi = true;
+    private bool _forceExit;
     private int? _lastLatencyMs;
 
     public MainWindow()
@@ -32,6 +37,33 @@ public partial class MainWindow : Window
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        SyncUiFromConfig();
+        InitTrayIcon();
+
+        try
+        {
+            _coordinator.StartCaptureEngine();
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Failed to start Win32 input capture: {ex.Message}");
+            System.Windows.MessageBox.Show(this, ex.Message, "CrossSurface Hook Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+
+        bool startMin = _coordinator.Config.StartMinimized ||
+                        Environment.GetCommandLineArgs().Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
+        if (startMin)
+        {
+            WindowState = WindowState.Minimized;
+            if (_coordinator.Config.MinimizeToTrayOnClose)
+            {
+                Hide();
+            }
+        }
+    }
+
+    private void SyncUiFromConfig()
+    {
         _initializingUi = true;
         ModeCombo.SelectedIndex = _coordinator.Config.ActiveMode == OperatingMode.PhysicalOverlay ? 0 : 1;
         AutoBoundaryCheck.IsChecked = _coordinator.Config.EnableBoundarySwitching;
@@ -43,26 +75,67 @@ public partial class MainWindow : Window
         WifiPinBox.Text = _coordinator.Config.WifiPairingPin;
         if (!string.IsNullOrWhiteSpace(_coordinator.Config.WifiHost))
         {
-            _discoveredHosts.Add(_coordinator.Config.WifiHost);
-            WifiHostCombo.Items.Add(_coordinator.Config.WifiHost);
+            AddDiscoveredHostIfNew(_coordinator.Config.WifiHost);
         }
+
+        string emergencyLabel = _coordinator.Config.EmergencyHotkey switch
+        {
+            EmergencyHotkeyPreset.CtrlAltPause => "Ctrl+Alt+Pause",
+            EmergencyHotkeyPreset.CtrlShiftF12 => "Ctrl+Shift+F12",
+            _ => "Ctrl+Alt+Shift+Esc"
+        };
+        HotkeyHintText.Text = $"Hotkeys:  Ctrl+Alt+Shift+A (Manual Toggle)   |   {emergencyLabel} (Emergency Release)";
 
         UpdateRegionSummary();
         _initializingUi = false;
+    }
 
-        try
+    private void InitTrayIcon()
+    {
+        if (_trayIcon != null) return;
+        var menu = new WinForms.ContextMenuStrip();
+        menu.Items.Add("Open CrossSurface", null, (_, _) => Dispatcher.Invoke(RestoreFromTray));
+        menu.Items.Add("Emergency Release", null, (_, _) => _coordinator.EmergencyRelease());
+        menu.Items.Add(new WinForms.ToolStripSeparator());
+        menu.Items.Add("Exit", null, (_, _) => Dispatcher.Invoke(() =>
         {
-            _coordinator.StartCaptureEngine();
-        }
-        catch (Exception ex)
+            _forceExit = true;
+            Close();
+        }));
+
+        _trayIcon = new WinForms.NotifyIcon
         {
-            AppendLog($"Failed to start Win32 input capture: {ex.Message}");
-            MessageBox.Show(this, ex.Message, "CrossSurface Hook Error", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
+            Icon = SystemIcons.Application,
+            Text = "CrossSurface",
+            Visible = true,
+            ContextMenuStrip = menu
+        };
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(RestoreFromTray);
+    }
+
+    private void RestoreFromTray()
+    {
+        Show();
+        WindowState = WindowState.Normal;
+        Activate();
     }
 
     private async void OnClosing(object? sender, CancelEventArgs e)
     {
+        if (!_forceExit && _coordinator.Config.MinimizeToTrayOnClose)
+        {
+            e.Cancel = true;
+            Hide();
+            return;
+        }
+
+        if (_trayIcon != null)
+        {
+            _trayIcon.Visible = false;
+            _trayIcon.Dispose();
+            _trayIcon = null;
+        }
+
         await _coordinator.DisposeAsync();
     }
 
@@ -77,7 +150,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppendLog($"USB connection error: {ex.Message}");
-            MessageBox.Show(this, ex.Message, "USB Connection Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+            System.Windows.MessageBox.Show(this, ex.Message, "USB Connection Error", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -90,20 +163,20 @@ public partial class MainWindow : Window
         string host = WifiHostCombo.Text.Trim();
         if (string.IsNullOrWhiteSpace(host))
         {
-            MessageBox.Show(this, "Enter the phone's Wi-Fi IP address or wait for auto-discovery.", "Wi-Fi Target Missing", MessageBoxButton.OK, MessageBoxImage.Information);
+            System.Windows.MessageBox.Show(this, "Enter the phone's Wi-Fi IP address or wait for auto-discovery.", "Wi-Fi Target Missing", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
 
         if (!int.TryParse(WifiPortBox.Text.Trim(), out int port) || port <= 0 || port > 65535)
         {
-            MessageBox.Show(this, "Enter a valid TCP port (1–65535).", "Invalid Port", MessageBoxButton.OK, MessageBoxImage.Warning);
+            System.Windows.MessageBox.Show(this, "Enter a valid TCP port (1–65535).", "Invalid Port", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
         string pin = WifiPinBox.Text.Trim();
         if (string.IsNullOrEmpty(pin))
         {
-            MessageBox.Show(this, "Enter the Pairing PIN shown on the phone.", "Missing Pairing PIN", MessageBoxButton.OK, MessageBoxImage.Warning);
+            System.Windows.MessageBox.Show(this, "Enter the Pairing PIN shown on the phone.", "Missing Pairing PIN", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
 
@@ -116,7 +189,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppendLog($"Wi-Fi connection error: {ex.Message}");
-            MessageBox.Show(this, ex.Message, "Wi-Fi Connection Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+            System.Windows.MessageBox.Show(this, ex.Message, "Wi-Fi Connection Error", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -143,7 +216,7 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             AppendLog($"Failed to start Wi-Fi agent via USB: {ex.Message}");
-            MessageBox.Show(this, ex.Message, "Wi-Fi Agent Setup Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+            System.Windows.MessageBox.Show(this, ex.Message, "Wi-Fi Agent Setup Error", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -183,6 +256,21 @@ public partial class MainWindow : Window
         {
             _coordinator.UpdateLayouts(editor.ResultRect, editor.ResultPointerGain, editor.ResultSideConfig, save: true);
             UpdateRegionSummary();
+        }
+    }
+
+    private void OnSettingsClick(object sender, RoutedEventArgs e)
+    {
+        var settings = new SettingsWindow(_coordinator.Config)
+        {
+            Owner = this
+        };
+
+        settings.ShowDialog();
+        if (settings.Saved)
+        {
+            _coordinator.ApplyAndSaveSettings();
+            SyncUiFromConfig();
         }
     }
 
@@ -262,10 +350,10 @@ public partial class MainWindow : Window
             StatusText.Text = state.ToString().ToUpperInvariant();
             StatusPill.Background = state switch
             {
-                OwnershipState.AndroidActive => new SolidColorBrush(Color.FromRgb(16, 185, 129)),
-                OwnershipState.WindowsActive => new SolidColorBrush(Color.FromRgb(37, 99, 235)),
-                OwnershipState.ErrorRecovery => new SolidColorBrush(Color.FromRgb(220, 38, 38)),
-                _ => new SolidColorBrush(Color.FromRgb(51, 65, 85))
+                OwnershipState.AndroidActive => new SolidColorBrush(System.Windows.Media.Color.FromRgb(16, 185, 129)),
+                OwnershipState.WindowsActive => new SolidColorBrush(System.Windows.Media.Color.FromRgb(37, 99, 235)),
+                OwnershipState.ErrorRecovery => new SolidColorBrush(System.Windows.Media.Color.FromRgb(220, 38, 38)),
+                _ => new SolidColorBrush(System.Windows.Media.Color.FromRgb(51, 65, 85))
             };
 
             bool connected = state != OwnershipState.Disconnected;

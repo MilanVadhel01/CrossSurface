@@ -17,6 +17,8 @@ public sealed class WifiTransportClient : ITransportClient
     private readonly string _host;
     private readonly int _port;
     private readonly string _pairingPin;
+    private readonly int _connectTimeoutSeconds;
+    private readonly int _heartbeatTimeoutSeconds;
     private readonly Channel<OutboundItem> _outbound = Channel.CreateUnbounded<OutboundItem>(
         new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
 
@@ -43,11 +45,18 @@ public sealed class WifiTransportClient : ITransportClient
     public event Action<string>? Disconnected;
     public event Action<string>? DiagnosticLog;
 
-    public WifiTransportClient(string host, int port, string pairingPin)
+    public WifiTransportClient(
+        string host,
+        int port,
+        string pairingPin,
+        int connectTimeoutSeconds = 6,
+        int heartbeatTimeoutSeconds = 6)
     {
         _host = host.Trim();
         _port = port;
         _pairingPin = pairingPin.Trim();
+        _connectTimeoutSeconds = Math.Clamp(connectTimeoutSeconds, 2, 30);
+        _heartbeatTimeoutSeconds = Math.Clamp(heartbeatTimeoutSeconds, 3, 30);
     }
 
     public async Task ConnectAsync(CancellationToken cancellationToken)
@@ -59,7 +68,7 @@ public sealed class WifiTransportClient : ITransportClient
 
         _tcp = new TcpClient { NoDelay = true };
         using var connectTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        connectTimeout.CancelAfter(TimeSpan.FromSeconds(6));
+        connectTimeout.CancelAfter(TimeSpan.FromSeconds(_connectTimeoutSeconds));
         await _tcp.ConnectAsync(_host, _port, connectTimeout.Token).ConfigureAwait(false);
         _stream = _tcp.GetStream();
 
@@ -285,7 +294,7 @@ public sealed class WifiTransportClient : ITransportClient
             while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
             {
                 long ageMs = (long)(DateTime.UtcNow - new DateTime(Interlocked.Read(ref _lastAckTicksUtc), DateTimeKind.Utc)).TotalMilliseconds;
-                if (ageMs > 6500)
+                if (ageMs > _heartbeatTimeoutSeconds * 1000L)
                 {
                     HandleSessionFailure("Wi-Fi heartbeat timeout.");
                     return;

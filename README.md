@@ -1,24 +1,48 @@
 # CrossSurface
 
-**CrossSurface** is a Windows-to-Android seamless mouse and keyboard sharing utility. It allows a Windows laptop's physical mouse/trackpad and keyboard to control both Windows and an Android smartphone as one continuous workspace — **without** screen mirroring or virtual display extension.
+**CrossSurface** makes a Windows laptop and an Android smartphone act as one continuous mouse and keyboard workspace — **without** screen mirroring or virtual display extension. Your phone continues running natively on its own screen with its native Android hardware cursor.
 
 ## Operating Modes
 
-1. **Physical Overlay Mode:** Place your smartphone physically over a configured rectangular area of your laptop display. Moving the pointer into that rectangle hands mouse and keyboard control to Android (showing the native Android cursor on the phone screen); moving out returns control seamlessly to Windows.
-2. **Side-by-Side Mode:** Place your smartphone beside your laptop (`Left`, `Right`, `Top`, or `Bottom`). Crossing the configured screen edge transfers control continuously between Windows and Android.
+1. **Mode 1 — Physical Overlay Mode:** Place your smartphone physically over a configured rectangular area of your laptop monitor. Moving the pointer into that rectangle transfers mouse and keyboard control to Android; exiting any edge returns control seamlessly to Windows. Includes a click-through **Live Alignment Guide** calibrated to physical pixels across Windows DPI scaling.
+2. **Mode 2 — Side-by-Side Mode:** Place your smartphone on the **Left**, **Right**, **Above (Top)**, or **Below (Bottom)** side of your chosen monitor. Crossing the shared edge moves the cursor continuously onto Android and back.
 
-## Key Features (Planned)
+## Implemented Capabilities
 
-- **Shared Input Engine:** Unified state machine and protocol across both modes.
-- **Full Mouse & Keyboard:** Continuous movement, left/right/middle clicks, vertical/horizontal scroll, drag-and-drop, modifiers (`Ctrl`, `Shift`, `Alt`, `Win`), shortcuts, and held-key cleanup on transition.
-- **Bidirectional Text Clipboard:** Loop-guarded text sync between Windows and Android.
-- **USB & Wi-Fi Transport:** Same protocol over USB (`adb forward`) and LAN Wi-Fi (TLS + mDNS pairing).
-- **Safety First:** Non-blocking hooks, no persistent `ClipCursor` traps, automatic release on disconnect, and a configurable **Emergency Release Hotkey** (`Ctrl+Alt+Shift+Esc` default).
+- **Windows Host (`.NET 8` WPF + Win32, Per-Monitor V2 DPI Aware):**
+  - Non-blocking `WH_MOUSE_LL`, `WH_KEYBOARD_LL`, and `WM_INPUT` (`RIDEV_INPUTSINK`) capture with a `1x1` invisible cursor-parking window (no `SetSystemCursor` or persistent `ClipCursor` traps).
+  - Unified 6-state `OwnershipStateMachine` across both modes with held-key/modifier cleanup and configurable **Emergency Release Hotkey** (`Ctrl+Alt+Shift+Esc` default).
+  - Bidirectional text clipboard synchronization (`AddClipboardFormatListener` + SHA-256 loop deduplication).
+  - Visual 2-mode **Layout Editor**, **Settings** dialog (Windows startup, tray minimize, auto-connect, timeouts, sensitivity, log level), and system tray icon.
+- **Android UHID Agent & Companion APK (`android-agent/`, `android-companion/`):**
+  - Privileged (`uid 2000`) `/dev/uhid` virtual Mouse + Keyboard (`app_process`) with zero-allocation input buffering, dynamic rotation/dimension change tracking, and `IClipboard` bridge.
+  - Simultaneous **USB (`adb forward`)** and **Encrypted Wi-Fi (HMAC-SHA256 Pairing + AES-256-GCM)** transports with UDP LAN discovery (`27191`), live RTT latency readout, and exponential-backoff auto-reconnect.
+  - Installable **CrossSurface Companion APK** showing phone Wi-Fi IP, Pairing PIN (with 1-tap PIN rotation), and active connection state.
 
-## Project Status
+## Quick Start
 
-- **Current Phase:** Milestone 0 complete (documentation & architecture); Milestone 1 starting.
-- See [docs/PROGRESS.md](docs/PROGRESS.md) for exact implemented vs. planned status.
+### Prerequisites
+- Windows 10/11 with **.NET 8 Desktop Runtime / SDK** (`winget install Microsoft.DotNet.SDK.8`)
+- Android SDK `platform-tools` (`adb`) + `build-tools` (for building agent/APK)
+- Android phone with **Developer Options -> USB Debugging** enabled
+
+### Build Everything
+```powershell
+.\scripts\build-all.ps1
+```
+This builds `android-agent\bin\crosssurface-agent.jar`, builds & signs `android-companion\bin\CrossSurfaceCompanion.apk`, compiles & unit-tests `windows\CrossSurface.sln` (Release), and publishes a runnable bundle to `artifacts\CrossSurface-win-x64\`.
+
+### Run & Connect
+1. *(Optional)* Install the Companion APK on your phone via USB:
+   ```powershell
+   .\scripts\install-companion.ps1
+   ```
+2. Run the Windows app (either from source or `artifacts\CrossSurface-win-x64\CrossSurface.App.exe`):
+   ```powershell
+   dotnet run --project windows\src\CrossSurface.App\CrossSurface.App.csproj
+   ```
+3. **USB Mode:** Plug in your phone and click **Connect USB**.
+4. **Wi-Fi Mode:** With USB plugged in once, click **Start Wi-Fi Agent (via USB)**, unplug USB, and click **Connect Wi-Fi** (or auto-discover on the same LAN).
 
 ## Documentation
 

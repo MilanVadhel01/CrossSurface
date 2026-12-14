@@ -2,6 +2,28 @@ using CrossSurface.Core.Layout;
 
 namespace CrossSurface.Core.Settings;
 
+public enum AutoConnectMode
+{
+    None = 0,
+    Usb = 1,
+    Wifi = 2
+}
+
+public enum EmergencyHotkeyPreset
+{
+    CtrlAltShiftEsc = 0,
+    CtrlAltPause = 1,
+    CtrlShiftF12 = 2
+}
+
+public enum AppLogLevel
+{
+    Debug = 0,
+    Info = 1,
+    Warn = 2,
+    Error = 3
+}
+
 public sealed class CrossSurfaceConfig
 {
     public OperatingMode ActiveMode { get; set; } = OperatingMode.PhysicalOverlay;
@@ -22,4 +44,15 @@ public sealed class CrossSurfaceConfig
     public int WifiPort { get; set; } = 27190;
     public string WifiPairingPin { get; set; } = "482910";
     public bool AutoReconnectWifi { get; set; } = true;
+
+    // Milestone 7 Polish Settings
+    public bool LaunchOnWindowsStartup { get; set; } = false;
+    public bool StartMinimized { get; set; } = false;
+    public bool MinimizeToTrayOnClose { get; set; } = false;
+    public AutoConnectMode PreferredAutoConnect { get; set; } = AutoConnectMode.None;
+    public EmergencyHotkeyPreset EmergencyHotkey { get; set; } = EmergencyHotkeyPreset.CtrlAltShiftEsc;
+    public double MouseSensitivityMultiplier { get; set; } = 1.0;
+    public int ConnectionTimeoutSeconds { get; set; } = 6;
+    public int HeartbeatTimeoutSeconds { get; set; } = 6;
+    public AppLogLevel LogLevel { get; set; } = AppLogLevel.Info;
 }

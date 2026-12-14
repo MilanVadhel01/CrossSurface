@@ -1,4 +1,5 @@
 using CrossSurface.App.Config;
+using CrossSurface.App.Diagnostics;
 using CrossSurface.Core.Input;
 using CrossSurface.Core.Layout;
 using CrossSurface.Core.Protocol;
@@ -11,7 +12,7 @@ namespace CrossSurface.App;
 
 /// <summary>
 /// Coordinates Win32 input capture, spatial boundary trackers (Overlay & Side-by-Side),
-/// OwnershipStateMachine, clipboard sync, LAN discovery, and USB/Wi-Fi transports.
+/// OwnershipStateMachine, clipboard sync, LAN discovery, logging, and USB/Wi-Fi transports.
 /// </summary>
 public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 {
@@ -19,6 +20,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
     private readonly WindowsInputCaptureEngine _captureEngine = new();
     private readonly ClipboardWatcherService _clipboardWatcher = new();
     private readonly LanDiscoveryService _discovery = new();
+    private readonly FileLogger _logger = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly OverlayBoundaryTracker _overlayTracker;
     private readonly SideBySideBoundaryTracker _sideTracker;
@@ -51,6 +53,8 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
     public CrossSurfaceCoordinator()
     {
         _config = SettingsStore.Load();
+        ApplyRuntimeSettings();
+
         _overlayTracker = new OverlayBoundaryTracker(_config.OverlayRegion, exitCooldownMs: 140);
         _sideTracker = new SideBySideBoundaryTracker(
             ResolveTargetMonitorBounds(),
@@ -61,10 +65,10 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         _captureEngine.CheckSpatialEntry = HandleSpatialEntryCheck;
         _captureEngine.EmergencyReleaseRequested += OnEmergencyRelease;
         _captureEngine.ToggleCaptureRequested += OnToggleRequested;
-        _captureEngine.DiagnosticLog += msg => LogMessage?.Invoke(msg);
+        _captureEngine.DiagnosticLog += msg => EmitLog(AppLogLevel.Debug, msg);
 
         _clipboardWatcher.LocalClipboardTextChanged += OnLocalClipboardChanged;
-        _clipboardWatcher.DiagnosticLog += msg => LogMessage?.Invoke(msg);
+        _clipboardWatcher.DiagnosticLog += msg => EmitLog(AppLogLevel.Warn, msg);
         _discovery.DeviceDiscovered += dev => LanDeviceDiscovered?.Invoke(dev);
     }
 
@@ -74,7 +78,38 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         _clipboardWatcher.Start();
         _discovery.Start();
         _routingTask = Task.Run(() => RouteEventsLoopAsync(_cts.Token));
-        LogMessage?.Invoke($"Win32 capture, clipboard watcher & LAN discovery started. Mode={_config.ActiveMode}");
+        EmitLog(AppLogLevel.Info, $"Win32 capture, clipboard watcher & LAN discovery started. Mode={_config.ActiveMode}");
+
+        if (_config.PreferredAutoConnect == AutoConnectMode.Usb)
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await ConnectUsbAsync(_cts.Token); }
+                catch (Exception ex) { EmitLog(AppLogLevel.Warn, $"Auto-connect USB skipped: {ex.Message}"); }
+            });
+        }
+        else if (_config.PreferredAutoConnect == AutoConnectMode.Wifi && !string.IsNullOrWhiteSpace(_config.WifiHost))
+        {
+            _ = Task.Run(async () =>
+            {
+                try { await ConnectWifiAsync(_config.WifiHost, _config.WifiPort, _config.WifiPairingPin, _cts.Token); }
+                catch (Exception ex) { EmitLog(AppLogLevel.Warn, $"Auto-connect Wi-Fi failed: {ex.Message}"); }
+            });
+        }
+    }
+
+    public void ApplyAndSaveSettings()
+    {
+        ApplyRuntimeSettings();
+        SettingsStore.Save(_config);
+        StartupManager.ApplyStartupPreference(_config.LaunchOnWindowsStartup, _config.StartMinimized);
+        EmitLog(AppLogLevel.Info, $"Settings saved. EmergencyHotkey={_config.EmergencyHotkey}, Sens={_config.MouseSensitivityMultiplier:0.00}x, Log={_config.LogLevel}");
+    }
+
+    private void ApplyRuntimeSettings()
+    {
+        _logger.MinimumLevel = _config.LogLevel;
+        _captureEngine.EmergencyHotkey = _config.EmergencyHotkey;
     }
 
     public void UpdateLayouts(PhysicalRect overlayRect, double overlayGain, SideBySideLayoutConfig sideConfig, bool save = true)
@@ -91,7 +126,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         _sideTracker.UpdateConfiguration(ResolveTargetMonitorBounds(), sideConfig, _transport?.DeviceDisplay);
 
         if (save) SettingsStore.Save(_config);
-        LogMessage?.Invoke($"Layouts saved. Overlay=({overlayRect.X},{overlayRect.Y}) {overlayRect.Width}x{overlayRect.Height}; Side={sideConfig.Edge}");
+        EmitLog(AppLogLevel.Info, $"Layouts saved. Overlay=({overlayRect.X},{overlayRect.Y}) {overlayRect.Width}x{overlayRect.Height}; Side={sideConfig.Edge}");
     }
 
     public void SetPreferences(OperatingMode mode, bool boundaryEnabled, bool clipboardSyncEnabled, bool autoReconnectWifi)
@@ -113,9 +148,8 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
     public async Task<string?> StartDetachedWifiAgentViaUsbAsync(string pin, int port, CancellationToken ct = default)
     {
-        // Disconnect active USB session first because provisioning restarts the Android agent process.
         await DisconnectAsync();
-        string? ip = await AdbUsbTransportClient.ProvisionDetachedWifiAgentAsync(pin, port, msg => LogMessage?.Invoke(msg), ct);
+        string? ip = await AdbUsbTransportClient.ProvisionDetachedWifiAgentAsync(pin, port, msg => EmitLog(AppLogLevel.Info, msg), ct);
         if (!string.IsNullOrEmpty(ip))
         {
             SaveWifiTarget(ip, port, pin);
@@ -144,7 +178,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         SaveWifiTarget(host, port, pin);
         await DisposeExistingTransportAsync();
 
-        var wifi = new WifiTransportClient(host, port, pin);
+        var wifi = new WifiTransportClient(host, port, pin, _config.ConnectionTimeoutSeconds, _config.HeartbeatTimeoutSeconds);
         AttachTransportEvents(wifi, isWifi: true);
         _transport = wifi;
         await wifi.ConnectAsync(ct);
@@ -164,7 +198,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
     private void AttachTransportEvents(ITransportClient client, bool isWifi)
     {
-        client.DiagnosticLog += msg => LogMessage?.Invoke(msg);
+        client.DiagnosticLog += msg => EmitLog(AppLogLevel.Info, msg);
         client.DeviceDisplayUpdated += info =>
         {
             _sideTracker.UpdateConfiguration(ResolveTargetMonitorBounds(), BuildSideConfig(), info);
@@ -201,7 +235,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
             {
                 int waitSec = delaysSec[Math.Min(attempt, delaysSec.Length - 1)];
                 attempt++;
-                LogMessage?.Invoke($"Wi-Fi auto-reconnect attempt #{attempt} in {waitSec}s...");
+                EmitLog(AppLogLevel.Info, $"Wi-Fi auto-reconnect attempt #{attempt} in {waitSec}s...");
 
                 try
                 {
@@ -209,12 +243,17 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
                     if (ct.IsCancellationRequested) break;
 
                     await DisposeExistingTransportAsync().ConfigureAwait(false);
-                    var wifi = new WifiTransportClient(_config.WifiHost, _config.WifiPort, _config.WifiPairingPin);
+                    var wifi = new WifiTransportClient(
+                        _config.WifiHost,
+                        _config.WifiPort,
+                        _config.WifiPairingPin,
+                        _config.ConnectionTimeoutSeconds,
+                        _config.HeartbeatTimeoutSeconds);
                     AttachTransportEvents(wifi, isWifi: true);
                     _transport = wifi;
                     await wifi.ConnectAsync(ct).ConfigureAwait(false);
                     _stateMachine.OnConnected();
-                    LogMessage?.Invoke("Wi-Fi auto-reconnect succeeded.");
+                    EmitLog(AppLogLevel.Info, "Wi-Fi auto-reconnect succeeded.");
                     return;
                 }
                 catch (OperationCanceledException)
@@ -223,7 +262,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
                 }
                 catch (Exception ex)
                 {
-                    LogMessage?.Invoke($"Reconnect failed: {ex.Message}");
+                    EmitLog(AppLogLevel.Warn, $"Reconnect failed: {ex.Message}");
                 }
             }
         }, ct);
@@ -257,7 +296,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         }
         else
         {
-            LogMessage?.Invoke("Connect an Android device first before switching control.");
+            EmitLog(AppLogLevel.Warn, "Connect an Android device first before switching control.");
         }
     }
 
@@ -268,7 +307,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         if (!_config.EnableClipboardSync || _transport is not { IsConnected: true }) return;
         byte[] frame = ProtocolCodec.EncodeClipboardText(NextSequence(), text);
         _ = _transport.EnqueueFrameAsync(frame);
-        LogMessage?.Invoke($"Clipboard -> Android ({text.Length} chars)");
+        EmitLog(AppLogLevel.Debug, $"Clipboard -> Android ({text.Length} chars)");
     }
 
     private void OnRemoteClipboardReceived(string text)
@@ -276,7 +315,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         if (!_config.EnableClipboardSync) return;
         if (_clipboardWatcher.TryApplyRemoteText(text))
         {
-            LogMessage?.Invoke($"Clipboard <- Android ({text.Length} chars)");
+            EmitLog(AppLogLevel.Debug, $"Clipboard <- Android ({text.Length} chars)");
         }
     }
 
@@ -385,7 +424,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
     private void OnStateChanged(TransitionResult tr)
     {
-        LogMessage?.Invoke($"State: {tr.PreviousState} -> {tr.CurrentState} ({tr.Reason})");
+        EmitLog(AppLogLevel.Info, $"State: {tr.PreviousState} -> {tr.CurrentState} ({tr.Reason})");
         StateUpdated?.Invoke(tr.CurrentState, tr.Reason);
     }
 
@@ -399,6 +438,8 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
                 {
                     continue;
                 }
+
+                double globalSens = Math.Clamp(_config.MouseSensitivityMultiplier, 0.4, 2.5);
 
                 switch (ev)
                 {
@@ -414,7 +455,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
                             }
 
                             (double gainX, double gainY) = ComputeEffectiveOverlayGain();
-                            (short sdx, short sdy) = ScaleWithRemainder(move.DeltaX, move.DeltaY, gainX, gainY);
+                            (short sdx, short sdy) = ScaleWithRemainder(move.DeltaX, move.DeltaY, gainX * globalSens, gainY * globalSens);
                             if (sdx != 0 || sdy != 0)
                             {
                                 await _transport.EnqueueMouseMoveRelAsync(sdx, sdy, move.TimestampMs);
@@ -423,7 +464,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
                         }
                         else if (_activeSpatialMode == OperatingMode.SideBySide)
                         {
-                            double sens = Math.Clamp(_config.SideSensitivityScale, 0.4, 2.5);
+                            double sens = Math.Clamp(_config.SideSensitivityScale, 0.4, 2.5) * globalSens;
                             var step = _sideTracker.ApplyAndroidDelta(move.DeltaX * sens, move.DeltaY * sens, DateTime.UtcNow.Ticks);
                             if (step.Exited)
                             {
@@ -440,10 +481,12 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
                         }
                         else
                         {
-                            short dx = (short)Math.Clamp(move.DeltaX, short.MinValue, short.MaxValue);
-                            short dy = (short)Math.Clamp(move.DeltaY, short.MinValue, short.MaxValue);
-                            await _transport.EnqueueMouseMoveRelAsync(dx, dy, move.TimestampMs);
-                            IncrementEventCounter();
+                            (short sdx, short sdy) = ScaleWithRemainder(move.DeltaX, move.DeltaY, globalSens, globalSens);
+                            if (sdx != 0 || sdy != 0)
+                            {
+                                await _transport.EnqueueMouseMoveRelAsync(sdx, sdy, move.TimestampMs);
+                                IncrementEventCounter();
+                            }
                         }
                         break;
                     }
@@ -498,7 +541,16 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         }
         catch (Exception ex)
         {
-            LogMessage?.Invoke($"Event router error: {ex.Message}");
+            EmitLog(AppLogLevel.Error, $"Event router error: {ex.Message}");
+        }
+    }
+
+    private void EmitLog(AppLogLevel level, string message)
+    {
+        _logger.Log(level, message);
+        if (level >= _config.LogLevel)
+        {
+            LogMessage?.Invoke(message);
         }
     }
 
@@ -571,6 +623,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         }
 
         await DisposeExistingTransportAsync();
+        _logger.Dispose();
         _cts.Dispose();
     }
 }

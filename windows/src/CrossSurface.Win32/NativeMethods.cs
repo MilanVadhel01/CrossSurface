@@ -67,8 +67,10 @@ internal static class NativeMethods
     public const int VK_SHIFT = 0x10;
     public const int VK_CONTROL = 0x11;
     public const int VK_MENU = 0x12;
+    public const int VK_PAUSE = 0x13;
     public const int VK_ESCAPE = 0x1B;
     public const int VK_A = 0x41;
+    public const int VK_F12 = 0x7B;
 
     public delegate IntPtr LowLevelProc(int nCode, IntPtr wParam, IntPtr lParam);
     public delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
