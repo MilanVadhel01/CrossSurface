@@ -15,7 +15,7 @@
 
 | # | Test Scenario | Target Milestone | Expected Result | Status |
 |---|---|---|---|---|
-| 1 | Normal mouse movement on Windows | M2 | Zero stutter or interference when `WINDOWS_ACTIVE` | Planned |
+| 1 | Normal mouse movement on Windows | M2 | Zero stutter or interference when `WINDOWS_ACTIVE` | Passed M2 |
 | 2 | Entering phone region (Overlay) | M3 | Cursor hides on Windows, appears at mapped spot on Android | Planned |
 | 3 | Leaving phone region (Overlay) | M3 | Control returns to Windows at exact exit edge coordinate | Planned |
 | 4 | Repeated rapid transitions | M3 / M4 | No stuck states, no bounce loops, no lost clicks | Planned |
@@ -24,9 +24,9 @@
 | 7 | Click-and-hold + drag-and-drop | M1 / M3 | Icons/sliders/text selection drag cleanly without premature release | Passed M1 (TECNO_LI9) / Pending M3 |
 | 8 | Normal keyboard typing | M1 / M5 | Accurate character input across apps | Passed M1 (TECNO_LI9) / Pending M5 |
 | 9 | Modifier combinations (`Ctrl+C/V/A`, `Alt+Tab`, `Shift+Select`) | M5 | Shortcuts work; releasing/holding across boundary leaves zero stuck keys | Planned |
-| 10 | Device disconnection during active input | M2 / M6 | Held buttons/keys released; Windows regains control within timeout | Planned |
+| 10 | Device disconnection during active input | M2 / M6 | Held buttons/keys released; Windows regains control within timeout | Passed M2 |
 | 11 | Wireless reconnection | M6 | Auto-reconnects on Wi-Fi recovery without restarting apps | Planned |
-| 12 | Emergency release hotkey | M2 | Immediately restores Windows control from any state | Planned |
+| 12 | Emergency release hotkey | M2 | Immediately restores Windows control from any state | Passed M2 |
 | 13 | Android screen rotation (Portrait <-> Landscape) | M3 / M4 | Android reports new dimensions; mapping adapts automatically | Planned |
 | 14 | Different display resolutions | M3 / M4 | No hardcoded 1080p/2400p assumptions | Planned |
 | 15 | Windows display scaling (100%, 125%, 150%) | M2 / M3 | Physical coordinates align accurately with layout editor | Planned |

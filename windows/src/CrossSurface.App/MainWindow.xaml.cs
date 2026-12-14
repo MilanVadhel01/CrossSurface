@@ -1,0 +1,116 @@
+using System.ComponentModel;
+using System.Windows;
+using System.Windows.Media;
+using CrossSurface.Core.Layout;
+using CrossSurface.Core.StateMachine;
+
+namespace CrossSurface.App;
+
+public partial class MainWindow : Window
+{
+    private readonly CrossSurfaceCoordinator _coordinator = new();
+
+    public MainWindow()
+    {
+        InitializeComponent();
+
+        _coordinator.StateUpdated += OnCoordinatorStateUpdated;
+        _coordinator.AndroidDisplayUpdated += OnAndroidDisplayUpdated;
+        _coordinator.EventCountUpdated += OnEventCountUpdated;
+        _coordinator.LogMessage += AppendLog;
+
+        Loaded += OnLoaded;
+        Closing += OnClosing;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            _coordinator.StartCaptureEngine();
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Failed to start Win32 input capture: {ex.Message}");
+            MessageBox.Show(this, ex.Message, "CrossSurface Hook Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private async void OnClosing(object? sender, CancelEventArgs e)
+    {
+        await _coordinator.DisposeAsync();
+    }
+
+    private async void OnConnectClick(object sender, RoutedEventArgs e)
+    {
+        ConnectButton.IsEnabled = false;
+        try
+        {
+            if (_coordinator.CurrentState == OwnershipState.Disconnected)
+            {
+                AppendLog("Connecting to Android over USB ADB...");
+                await _coordinator.ConnectUsbAsync();
+            }
+            else
+            {
+                await _coordinator.DisconnectAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Connection error: {ex.Message}");
+            MessageBox.Show(this, ex.Message, "USB Connection Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            ConnectButton.IsEnabled = true;
+        }
+    }
+
+    private void OnToggleClick(object sender, RoutedEventArgs e) => _coordinator.ToggleControl();
+
+    private void OnEmergencyClick(object sender, RoutedEventArgs e) => _coordinator.EmergencyRelease();
+
+    private void OnCoordinatorStateUpdated(OwnershipState state, string reason)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            StatusText.Text = state.ToString().ToUpperInvariant();
+            StatusPill.Background = state switch
+            {
+                OwnershipState.AndroidActive => new SolidColorBrush(Color.FromRgb(16, 185, 129)),
+                OwnershipState.WindowsActive => new SolidColorBrush(Color.FromRgb(37, 99, 235)),
+                OwnershipState.ErrorRecovery => new SolidColorBrush(Color.FromRgb(220, 38, 38)),
+                _ => new SolidColorBrush(Color.FromRgb(51, 65, 85))
+            };
+
+            bool connected = state != OwnershipState.Disconnected;
+            ConnectButton.Content = connected ? "Disconnect" : "Connect USB";
+            ToggleButton.IsEnabled = connected;
+            TransportInfoText.Text = connected ? "USB ADB (localabstract:crosssurface)" : "USB ADB (Not connected)";
+        });
+    }
+
+    private void OnAndroidDisplayUpdated(AndroidDisplayInfo info)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            DisplayInfoText.Text = $"{info.WidthPx}x{info.HeightPx} ({info.DensityDpi} dpi, {info.Rotation})";
+        });
+    }
+
+    private void OnEventCountUpdated(long count)
+    {
+        Dispatcher.BeginInvoke(() => EventCountText.Text = count.ToString());
+    }
+
+    private void AppendLog(string message)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            string line = $"[{DateTime.Now:HH:mm:ss.fff}] {message}";
+            LogBox.AppendText(line + Environment.NewLine);
+            LogBox.ScrollToEnd();
+        });
+    }
+}

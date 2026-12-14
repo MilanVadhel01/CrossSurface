@@ -12,6 +12,7 @@ android/.gradle/
 android/local.properties
 android/**/build/
 android/.idea/
+android-agent/obj/
 *.iml
 *.apk
 *.aab

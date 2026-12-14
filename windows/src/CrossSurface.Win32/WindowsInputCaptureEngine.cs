@@ -1,0 +1,415 @@
+using System.Runtime.InteropServices;
+using System.Threading.Channels;
+using CrossSurface.Core.Input;
+using CrossSurface.Core.Layout;
+
+namespace CrossSurface.Win32;
+
+/// <summary>
+/// Captures global Windows mouse and keyboard input via low-level hooks on a dedicated
+/// Win32 message-pump thread. Hooks remain strictly O(1) and never block on I/O.
+/// </summary>
+public sealed class WindowsInputCaptureEngine : IDisposable
+{
+    private const uint WM_PARK_CURSOR = NativeMethods.WM_APP + 1;
+    private const uint WM_UNPARK_CURSOR = NativeMethods.WM_APP + 2;
+
+    private readonly Channel<CapturedInputEvent> _events = Channel.CreateUnbounded<CapturedInputEvent>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+
+    private readonly object _lifecycleLock = new();
+    private Thread? _hookThread;
+    private uint _hookThreadId;
+    private IntPtr _mouseHook;
+    private IntPtr _keyboardHook;
+    private IntPtr _parkWindow;
+
+    // Keep delegates rooted so GC never collects native callback thunks.
+    private NativeMethods.LowLevelProc? _mouseProc;
+    private NativeMethods.LowLevelProc? _keyboardProc;
+    private NativeMethods.WndProcDelegate? _wndProc;
+
+    private volatile bool _isCapturingToAndroid;
+    private volatile bool _disposed;
+    private volatile bool _suppressNextToggleKeyUp;
+    private PhysicalPoint _savedExitPoint;
+    private PhysicalPoint _parkCenterPoint;
+
+    public ChannelReader<CapturedInputEvent> Events => _events.Reader;
+
+    public bool IsCapturingToAndroid => _isCapturingToAndroid;
+
+    public event Action? EmergencyReleaseRequested;
+    public event Action? ToggleCaptureRequested;
+    public event Action<string>? DiagnosticLog;
+
+    public void Start()
+    {
+        lock (_lifecycleLock)
+        {
+            if (_disposed) throw new ObjectDisposedException(nameof(WindowsInputCaptureEngine));
+            if (_hookThread != null) return;
+
+            using var ready = new ManualResetEventSlim(false);
+            Exception? startupError = null;
+
+            _hookThread = new Thread(() =>
+            {
+                try
+                {
+                    _hookThreadId = NativeMethods.GetCurrentThreadId();
+                    CreateParkWindow();
+                    InstallHooks();
+                    ready.Set();
+                    RunMessageLoop();
+                }
+                catch (Exception ex)
+                {
+                    startupError = ex;
+                    ready.Set();
+                }
+                finally
+                {
+                    CleanupNativeResources();
+                }
+            })
+            {
+                IsBackground = true,
+                Name = "CrossSurface.Win32HookPump",
+                Priority = ThreadPriority.AboveNormal
+            };
+
+            _hookThread.SetApartmentState(ApartmentState.STA);
+            _hookThread.Start();
+            ready.Wait();
+
+            if (startupError != null)
+            {
+                throw new InvalidOperationException("Failed to initialize Win32 input capture hooks.", startupError);
+            }
+        }
+    }
+
+    public void EnterAndroidControl(PhysicalPoint? exitRestorePoint = null)
+    {
+        if (_hookThreadId == 0) return;
+
+        if (exitRestorePoint.HasValue)
+        {
+            _savedExitPoint = exitRestorePoint.Value;
+        }
+        else if (NativeMethods.GetCursorPos(out var current))
+        {
+            _savedExitPoint = new PhysicalPoint(current.X, current.Y);
+        }
+
+        var monitors = DpiMonitorEnumerator.GetMonitors();
+        var primary = monitors.FirstOrDefault(m => m.IsPrimary) ?? monitors.FirstOrDefault();
+        _parkCenterPoint = primary is not null
+            ? new PhysicalPoint(primary.Bounds.X + primary.Bounds.Width / 2, primary.Bounds.Y + primary.Bounds.Height / 2)
+            : new PhysicalPoint(400, 400);
+
+        NativeMethods.PostThreadMessageW(_hookThreadId, WM_PARK_CURSOR, IntPtr.Zero, IntPtr.Zero);
+        DiagnosticLog?.Invoke($"Cursor parking at ({_parkCenterPoint.X},{_parkCenterPoint.Y}); restore point ({_savedExitPoint.X},{_savedExitPoint.Y}).");
+    }
+
+    public void ExitAndroidControl(PhysicalPoint? overrideRestorePoint = null)
+    {
+        if (overrideRestorePoint.HasValue)
+        {
+            _savedExitPoint = overrideRestorePoint.Value;
+        }
+
+        _isCapturingToAndroid = false;
+        if (_hookThreadId != 0)
+        {
+            NativeMethods.PostThreadMessageW(_hookThreadId, WM_UNPARK_CURSOR, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
+    private void CreateParkWindow()
+    {
+        IntPtr hInstance = NativeMethods.GetModuleHandleW(null);
+        string className = $"CrossSurfaceCursorPark_{Environment.ProcessId}";
+        _wndProc = ParkWndProc;
+
+        var wc = new NativeMethods.WNDCLASSEXW
+        {
+            cbSize = (uint)Marshal.SizeOf<NativeMethods.WNDCLASSEXW>(),
+            lpfnWndProc = _wndProc,
+            hInstance = hInstance,
+            hCursor = IntPtr.Zero,
+            lpszClassName = className
+        };
+
+        NativeMethods.RegisterClassExW(ref wc);
+
+        _parkWindow = NativeMethods.CreateWindowExW(
+            NativeMethods.WS_EX_TOPMOST | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE,
+            className,
+            "CrossSurfacePark",
+            NativeMethods.WS_POPUP,
+            0, 0, 1, 1,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            hInstance,
+            IntPtr.Zero);
+    }
+
+    private IntPtr ParkWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (msg == NativeMethods.WM_SETCURSOR)
+        {
+            NativeMethods.SetCursor(IntPtr.Zero);
+            return new IntPtr(1);
+        }
+
+        return NativeMethods.DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
+    private void InstallHooks()
+    {
+        IntPtr hMod = NativeMethods.GetModuleHandleW(null);
+        _mouseProc = MouseHookCallback;
+        _keyboardProc = KeyboardHookCallback;
+
+        _mouseHook = NativeMethods.SetWindowsHookExW(NativeMethods.WH_MOUSE_LL, _mouseProc, hMod, 0);
+        if (_mouseHook == IntPtr.Zero)
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "SetWindowsHookEx(WH_MOUSE_LL) failed.");
+        }
+
+        _keyboardHook = NativeMethods.SetWindowsHookExW(NativeMethods.WH_KEYBOARD_LL, _keyboardProc, hMod, 0);
+        if (_keyboardHook == IntPtr.Zero)
+        {
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(), "SetWindowsHookEx(WH_KEYBOARD_LL) failed.");
+        }
+    }
+
+    private void RunMessageLoop()
+    {
+        while (NativeMethods.GetMessageW(out var msg, IntPtr.Zero, 0, 0) > 0)
+        {
+            if (msg.message == WM_PARK_CURSOR)
+            {
+                if (_parkWindow != IntPtr.Zero)
+                {
+                    NativeMethods.SetWindowPos(
+                        _parkWindow,
+                        NativeMethods.HWND_TOPMOST,
+                        _parkCenterPoint.X,
+                        _parkCenterPoint.Y,
+                        1,
+                        1,
+                        NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_SHOWWINDOW);
+                }
+                NativeMethods.SetCursorPos(_parkCenterPoint.X, _parkCenterPoint.Y);
+                _isCapturingToAndroid = true;
+                continue;
+            }
+
+            if (msg.message == WM_UNPARK_CURSOR)
+            {
+                if (_parkWindow != IntPtr.Zero)
+                {
+                    NativeMethods.ShowWindow(_parkWindow, NativeMethods.SW_HIDE);
+                }
+                NativeMethods.SetCursorPos(_savedExitPoint.X, _savedExitPoint.Y);
+                continue;
+            }
+
+            NativeMethods.TranslateMessage(ref msg);
+            NativeMethods.DispatchMessageW(ref msg);
+        }
+    }
+
+    private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode < 0)
+        {
+            return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+        }
+
+        var info = Marshal.PtrToStructure<NativeMethods.MSLLHOOKSTRUCT>(lParam);
+        if ((info.flags & NativeMethods.LLMHF_INJECTED) != 0)
+        {
+            return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+        }
+
+        if (!_isCapturingToAndroid)
+        {
+            return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+        }
+
+        int msg = wParam.ToInt32();
+        switch (msg)
+        {
+            case NativeMethods.WM_MOUSEMOVE:
+            {
+                int dx = info.pt.X - _parkCenterPoint.X;
+                int dy = info.pt.Y - _parkCenterPoint.Y;
+                if (dx != 0 || dy != 0)
+                {
+                    _events.Writer.TryWrite(new MouseMoveDeltaEvent(dx, dy, info.pt.X, info.pt.Y, info.time));
+                }
+                return new IntPtr(1);
+            }
+            case NativeMethods.WM_LBUTTONDOWN:
+                _events.Writer.TryWrite(new MouseButtonEvent(MouseButtonKind.Left, InputAction.Down, info.time));
+                return new IntPtr(1);
+            case NativeMethods.WM_LBUTTONUP:
+                _events.Writer.TryWrite(new MouseButtonEvent(MouseButtonKind.Left, InputAction.Up, info.time));
+                return new IntPtr(1);
+            case NativeMethods.WM_RBUTTONDOWN:
+                _events.Writer.TryWrite(new MouseButtonEvent(MouseButtonKind.Right, InputAction.Down, info.time));
+                return new IntPtr(1);
+            case NativeMethods.WM_RBUTTONUP:
+                _events.Writer.TryWrite(new MouseButtonEvent(MouseButtonKind.Right, InputAction.Up, info.time));
+                return new IntPtr(1);
+            case NativeMethods.WM_MBUTTONDOWN:
+                _events.Writer.TryWrite(new MouseButtonEvent(MouseButtonKind.Middle, InputAction.Down, info.time));
+                return new IntPtr(1);
+            case NativeMethods.WM_MBUTTONUP:
+                _events.Writer.TryWrite(new MouseButtonEvent(MouseButtonKind.Middle, InputAction.Up, info.time));
+                return new IntPtr(1);
+            case NativeMethods.WM_XBUTTONDOWN:
+            {
+                ushort xBtn = (ushort)(info.mouseData >> 16);
+                var kind = xBtn == 1 ? MouseButtonKind.XButton1 : MouseButtonKind.XButton2;
+                _events.Writer.TryWrite(new MouseButtonEvent(kind, InputAction.Down, info.time));
+                return new IntPtr(1);
+            }
+            case NativeMethods.WM_XBUTTONUP:
+            {
+                ushort xBtn = (ushort)(info.mouseData >> 16);
+                var kind = xBtn == 1 ? MouseButtonKind.XButton1 : MouseButtonKind.XButton2;
+                _events.Writer.TryWrite(new MouseButtonEvent(kind, InputAction.Up, info.time));
+                return new IntPtr(1);
+            }
+            case NativeMethods.WM_MOUSEWHEEL:
+            {
+                short wheel = unchecked((short)(info.mouseData >> 16));
+                _events.Writer.TryWrite(new MouseScrollEvent(wheel, 0, info.time));
+                return new IntPtr(1);
+            }
+            case NativeMethods.WM_MOUSEHWHEEL:
+            {
+                short hWheel = unchecked((short)(info.mouseData >> 16));
+                _events.Writer.TryWrite(new MouseScrollEvent(0, hWheel, info.time));
+                return new IntPtr(1);
+            }
+            default:
+                return NativeMethods.CallNextHookEx(_mouseHook, nCode, wParam, lParam);
+        }
+    }
+
+    private IntPtr KeyboardHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode < 0)
+        {
+            return NativeMethods.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+        }
+
+        var info = Marshal.PtrToStructure<NativeMethods.KBDLLHOOKSTRUCT>(lParam);
+        if ((info.flags & NativeMethods.LLKHF_INJECTED) != 0)
+        {
+            return NativeMethods.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+        }
+
+        int msg = wParam.ToInt32();
+        bool isDown = msg is NativeMethods.WM_KEYDOWN or NativeMethods.WM_SYSKEYDOWN;
+        bool isUp = msg is NativeMethods.WM_KEYUP or NativeMethods.WM_SYSKEYUP;
+
+        // Evaluate safety & mode hotkeys BEFORE any Android forwarding.
+        if (isDown && AreCtrlAltShiftHeld())
+        {
+            if (info.vkCode == NativeMethods.VK_ESCAPE)
+            {
+                ExitAndroidControl();
+                EmergencyReleaseRequested?.Invoke();
+                return new IntPtr(1);
+            }
+
+            if (info.vkCode == NativeMethods.VK_A)
+            {
+                _suppressNextToggleKeyUp = true;
+                ToggleCaptureRequested?.Invoke();
+                return new IntPtr(1);
+            }
+        }
+
+        if (isUp && _suppressNextToggleKeyUp && info.vkCode == NativeMethods.VK_A)
+        {
+            _suppressNextToggleKeyUp = false;
+            return new IntPtr(1);
+        }
+
+        if (!_isCapturingToAndroid)
+        {
+            return NativeMethods.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+        }
+
+        if (isDown || isUp)
+        {
+            bool isExtended = (info.flags & NativeMethods.LLKHF_EXTENDED) != 0;
+            _events.Writer.TryWrite(new KeyInputEvent(
+                (ushort)info.vkCode,
+                (ushort)info.scanCode,
+                isExtended,
+                isDown ? InputAction.Down : InputAction.Up,
+                info.time));
+            return new IntPtr(1);
+        }
+
+        return NativeMethods.CallNextHookEx(_keyboardHook, nCode, wParam, lParam);
+    }
+
+    private static bool AreCtrlAltShiftHeld()
+    {
+        bool ctrl = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_CONTROL) & 0x8000) != 0;
+        bool alt = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_MENU) & 0x8000) != 0;
+        bool shift = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_SHIFT) & 0x8000) != 0;
+        return ctrl && alt && shift;
+    }
+
+    private void CleanupNativeResources()
+    {
+        _isCapturingToAndroid = false;
+
+        if (_mouseHook != IntPtr.Zero)
+        {
+            NativeMethods.UnhookWindowsHookEx(_mouseHook);
+            _mouseHook = IntPtr.Zero;
+        }
+
+        if (_keyboardHook != IntPtr.Zero)
+        {
+            NativeMethods.UnhookWindowsHookEx(_keyboardHook);
+            _keyboardHook = IntPtr.Zero;
+        }
+
+        if (_parkWindow != IntPtr.Zero)
+        {
+            NativeMethods.DestroyWindow(_parkWindow);
+            _parkWindow = IntPtr.Zero;
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_lifecycleLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _isCapturingToAndroid = false;
+
+            if (_hookThreadId != 0)
+            {
+                NativeMethods.PostThreadMessageW(_hookThreadId, NativeMethods.WM_QUIT, IntPtr.Zero, IntPtr.Zero);
+            }
+        }
+
+        _hookThread?.Join(TimeSpan.FromSeconds(2));
+        _events.Writer.TryComplete();
+    }
+}

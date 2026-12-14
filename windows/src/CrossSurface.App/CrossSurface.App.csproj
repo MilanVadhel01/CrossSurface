@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\CrossSurface.Core\CrossSurface.Core.csproj" />
+    <ProjectReference Include="..\CrossSurface.Win32\CrossSurface.Win32.csproj" />
+    <ProjectReference Include="..\CrossSurface.Transport\CrossSurface.Transport.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\..\..\android-agent\bin\crosssurface-agent.jar"
+          Link="crosssurface-agent.jar"
+          CopyToOutputDirectory="PreserveNewest"
+          Condition="Exists('..\..\..\android-agent\bin\crosssurface-agent.jar')" />
+  </ItemGroup>
+</Project>
