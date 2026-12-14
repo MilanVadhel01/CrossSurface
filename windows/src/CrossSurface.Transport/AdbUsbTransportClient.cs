@@ -416,7 +416,7 @@ public sealed class AdbUsbTransportClient : ITransportClient
             }
         }
 
-        return null;
+        return TryExtractEmbeddedAdb();
     }
 
     private static string ResolveAgentJarPath()
@@ -430,8 +430,67 @@ public sealed class AdbUsbTransportClient : ITransportClient
             Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, "..", "android-agent", "bin", "crosssurface-agent.jar"))
         ];
 
-        return candidates.FirstOrDefault(File.Exists) ?? candidates[0];
+        string? existing = candidates.FirstOrDefault(File.Exists);
+        if (existing != null) return existing;
+
+        return TryExtractEmbeddedAsset(
+            "CrossSurface.Assets.crosssurface-agent.jar",
+            Path.Combine(GetRuntimeCacheDir(), "crosssurface-agent.jar")) ?? candidates[0];
     }
+
+    private static string? TryExtractEmbeddedAdb()
+    {
+        var asm = typeof(AdbUsbTransportClient).Assembly;
+        const string prefix = "CrossSurface.Assets.adb.";
+        string[] names = asm.GetManifestResourceNames().Where(n => n.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
+        if (names.Length == 0) return null;
+
+        string toolsDir = Path.Combine(GetRuntimeCacheDir(), "platform-tools");
+        Directory.CreateDirectory(toolsDir);
+
+        string? adbPath = null;
+        foreach (string resName in names)
+        {
+            string fileName = resName[prefix.Length..];
+            string dest = Path.Combine(toolsDir, fileName);
+            _ = TryExtractEmbeddedAsset(resName, dest);
+            if (fileName.Equals("adb.exe", StringComparison.OrdinalIgnoreCase))
+            {
+                adbPath = dest;
+            }
+        }
+
+        return adbPath != null && File.Exists(adbPath) ? adbPath : null;
+    }
+
+    private static string? TryExtractEmbeddedAsset(string resourceName, string destPath)
+    {
+        try
+        {
+            var asm = typeof(AdbUsbTransportClient).Assembly;
+            using Stream? stream = asm.GetManifestResourceStream(resourceName);
+            if (stream == null) return null;
+
+            string? dir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            if (!File.Exists(destPath) || new FileInfo(destPath).Length != stream.Length)
+            {
+                using var fs = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.Read);
+                stream.CopyTo(fs);
+            }
+            return destPath;
+        }
+        catch
+        {
+            return File.Exists(destPath) ? destPath : null;
+        }
+    }
+
+    private static string GetRuntimeCacheDir() => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "CrossSurface",
+        "runtime");
 
     public async ValueTask DisposeAsync()
     {

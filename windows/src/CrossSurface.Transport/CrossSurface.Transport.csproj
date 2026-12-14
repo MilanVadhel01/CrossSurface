@@ -8,4 +8,15 @@
   <ItemGroup>
     <ProjectReference Include="..\CrossSurface.Core\CrossSurface.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\..\android-agent\bin\crosssurface-agent.jar"
+                      LogicalName="CrossSurface.Assets.crosssurface-agent.jar"
+                      Condition="Exists('..\..\..\android-agent\bin\crosssurface-agent.jar')" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(BundleAdb)' == 'true' and Exists('$(AdbToolsDir)\adb.exe')">
+    <EmbeddedResource Include="$(AdbToolsDir)\adb.exe" LogicalName="CrossSurface.Assets.adb.adb.exe" />
+    <EmbeddedResource Include="$(AdbToolsDir)\AdbWinApi.dll" LogicalName="CrossSurface.Assets.adb.AdbWinApi.dll" Condition="Exists('$(AdbToolsDir)\AdbWinApi.dll')" />
+    <EmbeddedResource Include="$(AdbToolsDir)\AdbWinUsbApi.dll" LogicalName="CrossSurface.Assets.adb.AdbWinUsbApi.dll" Condition="Exists('$(AdbToolsDir)\AdbWinUsbApi.dll')" />
+    <EmbeddedResource Include="$(AdbToolsDir)\libwinpthread-1.dll" LogicalName="CrossSurface.Assets.adb.libwinpthread-1.dll" Condition="Exists('$(AdbToolsDir)\libwinpthread-1.dll')" />
+  </ItemGroup>
 </Project>

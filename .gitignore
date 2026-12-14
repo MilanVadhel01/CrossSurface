@@ -6,6 +6,7 @@ obj/
 .vs/
 TestResults/
 artifacts/
+dist/
 *.log
 
 # Android / Gradle

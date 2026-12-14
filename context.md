@@ -26,4 +26,4 @@ Two modes only: **Physical Overlay Mode** and **Side-by-Side Mode**. **No** scre
 - Windows WPF App: `windows/src/CrossSurface.App/` (`MainWindow`, `LayoutEditorWindow`, `OverlayGuideWindow`, `SettingsWindow`, `SettingsStore`, `StartupManager`, `FileLogger`, `CrossSurfaceCoordinator`, `app.manifest`)
 - Tests: `windows/tests/CrossSurface.Core.Tests/` (`19` unit tests)
 - Android Agent & Companion APK: `android-agent/`, `android-companion/`
-- Scripts: `scripts/build-all.ps1`, `scripts/build-agent.ps1`, `scripts/build-companion-apk.ps1`, `scripts/install-companion.ps1`, `scripts/check-env.ps1`, `scripts/m1-usb-control.ps1`
+- Scripts: `scripts/build-dist.ps1` (standalone `dist/CrossSurface.exe` + `dist/CrossSurfaceCompanion.apk`), `scripts/build-all.ps1`, `scripts/build-agent.ps1`, `scripts/build-companion-apk.ps1`, `scripts/install-companion.ps1`, `scripts/check-env.ps1`, `scripts/m1-usb-control.ps1`

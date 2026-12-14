@@ -23,9 +23,11 @@
   - `CrossSurface.Win32` & `CrossSurface.Transport`: Added dynamic emergency shortcut presets (`Ctrl+Alt+Shift+Esc`, `Ctrl+Alt+Pause`, `Ctrl+Shift+F12`) and configurable Wi-Fi connect/heartbeat timeouts.
   - `android-agent`: Added background orientation/dimension watcher (`startMetricsWatcher`) pushing live `MSG_DEVICE_METRICS` updates whenever Android rotates between Portrait and Landscape.
   - `CrossSurface.App`: Built `SettingsWindow`, `StartupManager` (HKCU Run key without Admin), `FileLogger` (rolling daily logs under `%AppData%\CrossSurface\logs`), and system tray `NotifyIcon` (`Open CrossSurface`, `Emergency Release`, `Exit`).
-  - `scripts/`: Added `build-all.ps1` (builds agent + APK + Release Windows solution + runs all unit tests + publishes `artifacts\CrossSurface-win-x64`) and `install-companion.ps1`.
+  - `scripts/`: Added `build-all.ps1`, `build-dist.ps1` (single-file self-contained `dist\CrossSurface.exe` embedding `.NET 8`, `crosssurface-agent.jar`, and `adb.exe`, plus signed `dist\CrossSurfaceCompanion.apk`), and `install-companion.ps1`.
   - Updated `README.md`, `docs/PROGRESS.md`, and `context.md`.
 - **Verified:**
-  - `scripts\build-all.ps1` completed all 4 stages: `crosssurface-agent.jar`, signed `CrossSurfaceCompanion.apk`, Release `CrossSurface.sln` (`0 Warnings, 0 Errors`), **19/19** Release unit tests passed, and Release bundle published to `artifacts\CrossSurface-win-x64`.
+  - `scripts\build-dist.ps1` / standalone publish: produced `dist\CrossSurface.exe` (`72.14 MB`) and `dist\CrossSurfaceCompanion.apk` (`~20 KB`).
+  - Smoke-launched standalone `dist\CrossSurface.exe`: verified process stayed alive with window title `CrossSurface — Seamless Windows & Android Control`.
+  - `dotnet test windows\CrossSurface.sln -c Release`: **19/19** unit tests passed.
 - **Remaining / Future Polish:**
   - Verify Milestone 7 UI features (Settings dialog, Tray minimize, dynamic rotation sync, Release `CrossSurface.App.exe`) on laptop + `TECNO_LI9`, and continue fine-tuning Physical Overlay pointer acceleration curve if desired.

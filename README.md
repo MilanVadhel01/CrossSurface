@@ -28,9 +28,13 @@
 
 ### Build Everything
 ```powershell
-.\scripts\build-all.ps1
+.\scripts\build-dist.ps1
 ```
-This builds `android-agent\bin\crosssurface-agent.jar`, builds & signs `android-companion\bin\CrossSurfaceCompanion.apk`, compiles & unit-tests `windows\CrossSurface.sln` (Release), and publishes a runnable bundle to `artifacts\CrossSurface-win-x64\`.
+This builds `android-agent\bin\crosssurface-agent.jar`, builds & signs `android-companion\bin\CrossSurfaceCompanion.apk`, runs unit tests, and produces two standalone shareable files in `dist\`:
+- `dist\CrossSurface.exe` — Single self-contained Windows executable (includes `.NET 8`, `crosssurface-agent.jar`, and `adb.exe`; zero SDK/runtime install required on another PC).
+- `dist\CrossSurfaceCompanion.apk` — Signed Android Companion APK.
+
+*(Use `.\scripts\build-all.ps1` for a lightweight framework-dependent publish in `artifacts\CrossSurface-win-x64\`.)*
 
 ### Run & Connect
 1. *(Optional)* Install the Companion APK on your phone via USB:
