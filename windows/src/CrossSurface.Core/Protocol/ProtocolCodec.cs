@@ -149,7 +149,25 @@ public static class ProtocolCodec
 
     public static byte[] EncodeReleaseAll(uint sequence) => EncodeFrame(MessageType.ReleaseAll, sequence, ReadOnlySpan<byte>.Empty);
 
-    public static byte[] EncodeHeartbeat(uint sequence) => EncodeFrame(MessageType.Heartbeat, sequence, ReadOnlySpan<byte>.Empty);
+    public static byte[] EncodeHeartbeat(uint sequence) => EncodeHeartbeat(sequence, Environment.TickCount64);
+
+    public static byte[] EncodeHeartbeat(uint sequence, long clientTimestampMs)
+    {
+        Span<byte> payload = stackalloc byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(payload, clientTimestampMs);
+        return EncodeFrame(MessageType.Heartbeat, sequence, payload);
+    }
+
+    public static long DecodeHeartbeatTimestamp(ReadOnlySpan<byte> payload) =>
+        payload.Length >= 8 ? BinaryPrimitives.ReadInt64LittleEndian(payload[..8]) : 0;
+
+    public static byte[] EncodeAuthResponse(uint sequence, ReadOnlySpan<byte> clientNonce, ReadOnlySpan<byte> hmac)
+    {
+        byte[] payload = new byte[clientNonce.Length + hmac.Length];
+        clientNonce.CopyTo(payload.AsSpan(0, clientNonce.Length));
+        hmac.CopyTo(payload.AsSpan(clientNonce.Length, hmac.Length));
+        return EncodeFrame(MessageType.AuthResponse, sequence, payload);
+    }
 
     public static byte[] EncodeClipboardText(uint sequence, string text)
     {

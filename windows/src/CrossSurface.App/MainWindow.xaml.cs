@@ -4,13 +4,16 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using CrossSurface.Core.Layout;
 using CrossSurface.Core.StateMachine;
+using CrossSurface.Transport;
 
 namespace CrossSurface.App;
 
 public partial class MainWindow : Window
 {
     private readonly CrossSurfaceCoordinator _coordinator = new();
+    private readonly HashSet<string> _discoveredHosts = new(StringComparer.OrdinalIgnoreCase);
     private bool _initializingUi = true;
+    private int? _lastLatencyMs;
 
     public MainWindow()
     {
@@ -18,6 +21,8 @@ public partial class MainWindow : Window
 
         _coordinator.StateUpdated += OnCoordinatorStateUpdated;
         _coordinator.AndroidDisplayUpdated += OnAndroidDisplayUpdated;
+        _coordinator.LanDeviceDiscovered += OnLanDeviceDiscovered;
+        _coordinator.LatencyUpdated += OnLatencyUpdated;
         _coordinator.EventCountUpdated += OnEventCountUpdated;
         _coordinator.LogMessage += AppendLog;
 
@@ -31,6 +36,17 @@ public partial class MainWindow : Window
         ModeCombo.SelectedIndex = _coordinator.Config.ActiveMode == OperatingMode.PhysicalOverlay ? 0 : 1;
         AutoBoundaryCheck.IsChecked = _coordinator.Config.EnableBoundarySwitching;
         ClipboardSyncCheck.IsChecked = _coordinator.Config.EnableClipboardSync;
+        AutoReconnectCheck.IsChecked = _coordinator.Config.AutoReconnectWifi;
+
+        WifiHostCombo.Text = _coordinator.Config.WifiHost;
+        WifiPortBox.Text = _coordinator.Config.WifiPort.ToString();
+        WifiPinBox.Text = _coordinator.Config.WifiPairingPin;
+        if (!string.IsNullOrWhiteSpace(_coordinator.Config.WifiHost))
+        {
+            _discoveredHosts.Add(_coordinator.Config.WifiHost);
+            WifiHostCombo.Items.Add(_coordinator.Config.WifiHost);
+        }
+
         UpdateRegionSummary();
         _initializingUi = false;
 
@@ -50,30 +66,109 @@ public partial class MainWindow : Window
         await _coordinator.DisposeAsync();
     }
 
-    private async void OnConnectClick(object sender, RoutedEventArgs e)
+    private async void OnConnectUsbClick(object sender, RoutedEventArgs e)
     {
-        ConnectButton.IsEnabled = false;
+        SetConnectionButtonsEnabled(false);
         try
         {
-            if (_coordinator.CurrentState == OwnershipState.Disconnected)
-            {
-                AppendLog("Connecting to Android over USB ADB...");
-                await _coordinator.ConnectUsbAsync();
-            }
-            else
-            {
-                await _coordinator.DisconnectAsync();
-            }
+            AppendLog("Connecting to Android over USB ADB...");
+            await _coordinator.ConnectUsbAsync();
         }
         catch (Exception ex)
         {
-            AppendLog($"Connection error: {ex.Message}");
+            AppendLog($"USB connection error: {ex.Message}");
             MessageBox.Show(this, ex.Message, "USB Connection Error", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
-            ConnectButton.IsEnabled = true;
+            SetConnectionButtonsEnabled(true);
         }
+    }
+
+    private async void OnConnectWifiClick(object sender, RoutedEventArgs e)
+    {
+        string host = WifiHostCombo.Text.Trim();
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            MessageBox.Show(this, "Enter the phone's Wi-Fi IP address or wait for auto-discovery.", "Wi-Fi Target Missing", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        if (!int.TryParse(WifiPortBox.Text.Trim(), out int port) || port <= 0 || port > 65535)
+        {
+            MessageBox.Show(this, "Enter a valid TCP port (1–65535).", "Invalid Port", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        string pin = WifiPinBox.Text.Trim();
+        if (string.IsNullOrEmpty(pin))
+        {
+            MessageBox.Show(this, "Enter the Pairing PIN shown on the phone.", "Missing Pairing PIN", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        SetConnectionButtonsEnabled(false);
+        try
+        {
+            AppendLog($"Connecting over encrypted Wi-Fi to {host}:{port}...");
+            await _coordinator.ConnectWifiAsync(host, port, pin);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Wi-Fi connection error: {ex.Message}");
+            MessageBox.Show(this, ex.Message, "Wi-Fi Connection Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            SetConnectionButtonsEnabled(true);
+        }
+    }
+
+    private async void OnStartWifiAgentClick(object sender, RoutedEventArgs e)
+    {
+        if (!int.TryParse(WifiPortBox.Text.Trim(), out int port) || port <= 0 || port > 65535) port = 27190;
+        string pin = string.IsNullOrWhiteSpace(WifiPinBox.Text) ? "482910" : WifiPinBox.Text.Trim();
+
+        SetConnectionButtonsEnabled(false);
+        try
+        {
+            AppendLog("Starting detached Wi-Fi agent on Android via USB...");
+            string? ip = await _coordinator.StartDetachedWifiAgentViaUsbAsync(pin, port);
+            if (!string.IsNullOrEmpty(ip))
+            {
+                AddDiscoveredHostIfNew(ip);
+                WifiHostCombo.Text = ip;
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"Failed to start Wi-Fi agent via USB: {ex.Message}");
+            MessageBox.Show(this, ex.Message, "Wi-Fi Agent Setup Error", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        finally
+        {
+            SetConnectionButtonsEnabled(true);
+        }
+    }
+
+    private async void OnDisconnectClick(object sender, RoutedEventArgs e)
+    {
+        SetConnectionButtonsEnabled(false);
+        try
+        {
+            await _coordinator.DisconnectAsync();
+        }
+        finally
+        {
+            SetConnectionButtonsEnabled(true);
+        }
+    }
+
+    private void SetConnectionButtonsEnabled(bool enabled)
+    {
+        ConnectUsbButton.IsEnabled = enabled;
+        ConnectWifiButton.IsEnabled = enabled;
+        StartWifiAgentButton.IsEnabled = enabled;
     }
 
     private void OnConfigureLayoutClick(object sender, RoutedEventArgs e)
@@ -94,21 +189,22 @@ public partial class MainWindow : Window
     private void OnModeSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_initializingUi) return;
-        ApplyModeSettings();
+        ApplyPreferences();
     }
 
-    private void OnBoundaryCheckChanged(object sender, RoutedEventArgs e)
+    private void OnPreferenceChanged(object sender, RoutedEventArgs e)
     {
         if (_initializingUi) return;
-        ApplyModeSettings();
+        ApplyPreferences();
     }
 
-    private void ApplyModeSettings()
+    private void ApplyPreferences()
     {
         var mode = ModeCombo.SelectedIndex == 0 ? OperatingMode.PhysicalOverlay : OperatingMode.SideBySide;
         bool boundary = AutoBoundaryCheck.IsChecked == true;
         bool clipboard = ClipboardSyncCheck.IsChecked == true;
-        _coordinator.SetPreferences(mode, boundary, clipboard);
+        bool autoReconnect = AutoReconnectCheck.IsChecked == true;
+        _coordinator.SetPreferences(mode, boundary, clipboard, autoReconnect);
         UpdateRegionSummary();
     }
 
@@ -129,6 +225,36 @@ public partial class MainWindow : Window
 
     private void OnEmergencyClick(object sender, RoutedEventArgs e) => _coordinator.EmergencyRelease();
 
+    private void OnLanDeviceDiscovered(DiscoveredAndroidDevice device)
+    {
+        Dispatcher.BeginInvoke(() =>
+        {
+            bool added = AddDiscoveredHostIfNew(device.IpAddress);
+            if (added)
+            {
+                AppendLog($"Discovered on Wi-Fi: {device.DeviceName} at {device.IpAddress}:{device.Port} ({device.WidthPx}x{device.HeightPx})");
+            }
+            if (string.IsNullOrWhiteSpace(WifiHostCombo.Text))
+            {
+                WifiHostCombo.Text = device.IpAddress;
+                WifiPortBox.Text = device.Port.ToString();
+            }
+        });
+    }
+
+    private bool AddDiscoveredHostIfNew(string ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip) || !_discoveredHosts.Add(ip)) return false;
+        WifiHostCombo.Items.Add(ip);
+        return true;
+    }
+
+    private void OnLatencyUpdated(int ms)
+    {
+        _lastLatencyMs = ms;
+        Dispatcher.BeginInvoke(RefreshTransportBanner);
+    }
+
     private void OnCoordinatorStateUpdated(OwnershipState state, string reason)
     {
         Dispatcher.BeginInvoke(() =>
@@ -143,10 +269,19 @@ public partial class MainWindow : Window
             };
 
             bool connected = state != OwnershipState.Disconnected;
-            ConnectButton.Content = connected ? "Disconnect" : "Connect USB";
+            DisconnectButton.IsEnabled = connected;
             ToggleButton.IsEnabled = connected;
-            TransportInfoText.Text = connected ? "USB ADB (localabstract:crosssurface)" : "USB ADB (Disconnected)";
+            if (!connected) _lastLatencyMs = null;
+            RefreshTransportBanner();
         });
+    }
+
+    private void RefreshTransportBanner()
+    {
+        string summary = _coordinator.TransportSummary;
+        TransportInfoText.Text = _lastLatencyMs.HasValue
+            ? $"{summary} • {_lastLatencyMs.Value} ms"
+            : summary;
     }
 
     private void OnAndroidDisplayUpdated(AndroidDisplayInfo info)

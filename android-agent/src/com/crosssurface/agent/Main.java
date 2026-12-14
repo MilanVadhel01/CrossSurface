@@ -3,30 +3,52 @@ package com.crosssurface.agent;
 import android.content.ClipData;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
+import android.os.Build;
 import android.os.IBinder;
 import android.system.Os;
 import android.system.OsConstants;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
 import java.io.EOFException;
 import java.io.FileDescriptor;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.lang.reflect.Method;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.security.SecureRandom;
 import java.util.Arrays;
+
+import javax.crypto.Cipher;
+import javax.crypto.Mac;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.SecretKeySpec;
 
 /**
  * Privileged (uid 2000) Android input & clipboard agent running via app_process.
- * Speaks CrossSurface Binary Protocol v1 over localabstract:crosssurface
- * and injects HID mouse & keyboard reports through /dev/uhid.
+ * Listens simultaneously on USB (localabstract:crosssurface) and Wi-Fi (TCP + HMAC auth + AES-256-GCM)
+ * using the unified CrossSurface Binary Protocol v1.
  */
 public final class Main {
     private static final String SOCKET_NAME = "crosssurface";
+    private static final int DEFAULT_WIFI_PORT = 27190;
+    private static final int DISCOVERY_PORT = 27191;
+    private static final int COMPANION_STATUS_PORT = 27192;
+    private static final String DEFAULT_PIN = "482910";
+
     private static final byte MAGIC_0 = 'C';
     private static final byte MAGIC_1 = 'S';
     private static final byte PROTOCOL_VERSION = 1;
@@ -37,6 +59,9 @@ public final class Main {
     private static final byte MSG_HEARTBEAT_ACK = 0x04;
     private static final byte MSG_OWNERSHIP_CHANGED = 0x05;
     private static final byte MSG_RELEASE_ALL = 0x06;
+    private static final byte MSG_AUTH_CHALLENGE = 0x07;
+    private static final byte MSG_AUTH_RESPONSE = 0x08;
+    private static final byte MSG_AUTH_RESULT = 0x09;
     private static final byte MSG_MOUSE_MOVE_REL = 0x10;
     private static final byte MSG_MOUSE_BUTTON = 0x12;
     private static final byte MSG_MOUSE_SCROLL = 0x13;
@@ -51,67 +76,30 @@ public final class Main {
     private static final int BUS_VIRTUAL = 0x06;
 
     private static final byte[] MOUSE_REPORT_DESC = new byte[] {
-        0x05, 0x01,
-        0x09, 0x02,
-        (byte) 0xA1, 0x01,
-        0x09, 0x01,
-        (byte) 0xA1, 0x00,
-        0x05, 0x09,
-        0x19, 0x01,
-        0x29, 0x05,
-        0x15, 0x00,
-        0x25, 0x01,
-        (byte) 0x95, 0x05,
-        0x75, 0x01,
-        (byte) 0x81, 0x02,
-        (byte) 0x95, 0x01,
-        0x75, 0x03,
-        (byte) 0x81, 0x03,
-        0x05, 0x01,
-        0x09, 0x30,
-        0x09, 0x31,
-        0x09, 0x38,
-        0x15, (byte) 0x81,
-        0x25, 0x7F,
-        0x75, 0x08,
-        (byte) 0x95, 0x03,
-        (byte) 0x81, 0x06,
-        0x05, 0x0C,
-        0x0A, 0x38, 0x02,
-        0x15, (byte) 0x81,
-        0x25, 0x7F,
-        0x75, 0x08,
-        (byte) 0x95, 0x01,
-        (byte) 0x81, 0x06,
-        (byte) 0xC0,
-        (byte) 0xC0
+        0x05, 0x01, 0x09, 0x02, (byte) 0xA1, 0x01, 0x09, 0x01, (byte) 0xA1, 0x00,
+        0x05, 0x09, 0x19, 0x01, 0x29, 0x05, 0x15, 0x00, 0x25, 0x01,
+        (byte) 0x95, 0x05, 0x75, 0x01, (byte) 0x81, 0x02, (byte) 0x95, 0x01, 0x75, 0x03, (byte) 0x81, 0x03,
+        0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, (byte) 0x81, 0x25, 0x7F,
+        0x75, 0x08, (byte) 0x95, 0x03, (byte) 0x81, 0x06,
+        0x05, 0x0C, 0x0A, 0x38, 0x02, 0x15, (byte) 0x81, 0x25, 0x7F,
+        0x75, 0x08, (byte) 0x95, 0x01, (byte) 0x81, 0x06,
+        (byte) 0xC0, (byte) 0xC0
     };
 
     private static final byte[] KEYBOARD_REPORT_DESC = new byte[] {
-        0x05, 0x01,
-        0x09, 0x06,
-        (byte) 0xA1, 0x01,
-        0x05, 0x07,
-        0x19, (byte) 0xE0,
-        0x29, (byte) 0xE7,
-        0x15, 0x00,
-        0x25, 0x01,
-        0x75, 0x01,
-        (byte) 0x95, 0x08,
-        (byte) 0x81, 0x02,
-        (byte) 0x95, 0x01,
-        0x75, 0x08,
-        (byte) 0x81, 0x03,
-        (byte) 0x95, 0x06,
-        0x75, 0x08,
-        0x15, 0x00,
-        0x25, (byte) 0x94,
-        0x05, 0x07,
-        0x19, 0x00,
-        0x29, (byte) 0x94,
-        (byte) 0x81, 0x00,
+        0x05, 0x01, 0x09, 0x06, (byte) 0xA1, 0x01, 0x05, 0x07,
+        0x19, (byte) 0xE0, 0x29, (byte) 0xE7, 0x15, 0x00, 0x25, 0x01,
+        0x75, 0x01, (byte) 0x95, 0x08, (byte) 0x81, 0x02,
+        (byte) 0x95, 0x01, 0x75, 0x08, (byte) 0x81, 0x03,
+        (byte) 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, (byte) 0x94,
+        0x05, 0x07, 0x19, 0x00, 0x29, (byte) 0x94, (byte) 0x81, 0x00,
         (byte) 0xC0
     };
+
+    private final SecureRandom secureRandom = new SecureRandom();
+    private int wifiPort = DEFAULT_WIFI_PORT;
+    private volatile String pairingPin = DEFAULT_PIN;
+    private volatile String activeClientDesc = "";
 
     private FileDescriptor mouseFd;
     private FileDescriptor keyboardFd;
@@ -124,6 +112,7 @@ public final class Main {
     private final byte[] uhidInputBuf = new byte[UHID_EVENT_SIZE];
     private final ByteBuffer uhidInputView = ByteBuffer.wrap(uhidInputBuf).order(ByteOrder.LITTLE_ENDIAN);
     private final Object txLock = new Object();
+    private final Object sessionLock = new Object();
 
     private final ClipboardBridge clipboardBridge = new ClipboardBridge();
     private byte[] lastClipboardHash = null;
@@ -131,12 +120,27 @@ public final class Main {
 
     public static void main(String[] args) {
         System.out.println("CrossSurface Agent starting (uid=" + Os.getuid() + ")...");
-        new Main().run();
+        Main app = new Main();
+        app.parseArgs(args);
+        app.run();
+    }
+
+    private void parseArgs(String[] args) {
+        if (args == null) return;
+        for (String a : args) {
+            if (a.startsWith("--wifi-port=")) {
+                try { wifiPort = Integer.parseInt(a.substring("--wifi-port=".length())); } catch (NumberFormatException ignored) {}
+            } else if (a.startsWith("--pin=")) {
+                String p = a.substring("--pin=".length()).trim();
+                if (!p.isEmpty()) pairingPin = p;
+            }
+        }
     }
 
     private void run() {
         try {
             initUhidDevices();
+            refreshDisplayMetrics();
             System.out.println("UHID virtual mouse and keyboard registered.");
         } catch (Exception e) {
             System.err.println("FATAL: Failed to initialize /dev/uhid: " + e.getMessage());
@@ -147,66 +151,231 @@ public final class Main {
 
         clipboardBridge.init();
 
+        startWifiServerThread();
+        startDiscoveryThread();
+        startCompanionStatusThread();
+
         try (LocalServerSocket server = new LocalServerSocket(SOCKET_NAME)) {
-            System.out.println("Listening on localabstract:" + SOCKET_NAME);
+            System.out.println("USB listener ready on localabstract:" + SOCKET_NAME);
             while (true) {
                 try (LocalSocket client = server.accept()) {
-                    System.out.println("Host connected.");
-                    handleClient(client);
+                    synchronized (sessionLock) {
+                        activeClientDesc = "USB ADB";
+                        System.out.println("USB host connected.");
+                        handleClientStreams(client.getInputStream(), client.getOutputStream(), null);
+                    }
                 } catch (EOFException eof) {
-                    System.out.println("Host disconnected cleanly.");
+                    System.out.println("USB host disconnected cleanly.");
                 } catch (Exception ex) {
-                    System.err.println("Client session error: " + ex.getMessage());
+                    System.err.println("USB client session error: " + ex.getMessage());
                 } finally {
+                    activeClientDesc = "";
                     releaseAllInputs();
                 }
             }
         } catch (Exception e) {
-            System.err.println("Server socket error: " + e.getMessage());
+            System.err.println("USB server socket error: " + e.getMessage());
             e.printStackTrace();
         } finally {
             closeUhidDevices();
         }
     }
 
-    private void handleClient(LocalSocket client) throws IOException {
-        DataInputStream in = new DataInputStream(new BufferedInputStream(client.getInputStream(), 16384));
-        BufferedOutputStream out = new BufferedOutputStream(client.getOutputStream(), 4096);
+    private void startWifiServerThread() {
+        Thread t = new Thread(() -> {
+            try (ServerSocket ss = new ServerSocket(wifiPort)) {
+                System.out.println("Wi-Fi encrypted listener ready on port " + wifiPort);
+                while (true) {
+                    try (Socket sock = ss.accept()) {
+                        sock.setTcpNoDelay(true);
+                        String remoteIp = sock.getInetAddress().getHostAddress();
+                        System.out.println("Wi-Fi host connecting from " + remoteIp);
+                        synchronized (sessionLock) {
+                            byte[] sessionKey = authenticateWifiClient(sock.getInputStream(), sock.getOutputStream());
+                            if (sessionKey == null) {
+                                System.err.println("Wi-Fi authentication failed from " + remoteIp);
+                                continue;
+                            }
+                            activeClientDesc = "Wi-Fi (" + remoteIp + ")";
+                            System.out.println("Wi-Fi host authenticated: " + remoteIp);
+                            handleClientStreams(sock.getInputStream(), sock.getOutputStream(), sessionKey);
+                        }
+                    } catch (EOFException eof) {
+                        System.out.println("Wi-Fi host disconnected cleanly.");
+                    } catch (Exception ex) {
+                        System.err.println("Wi-Fi session error: " + ex.getMessage());
+                    } finally {
+                        activeClientDesc = "";
+                        releaseAllInputs();
+                    }
+                }
+            } catch (Exception e) {
+                System.err.println("Wi-Fi server error: " + e.getMessage());
+            }
+        }, "CrossSurface-WifiServer");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private byte[] authenticateWifiClient(InputStream rawIn, OutputStream rawOut) throws IOException {
+        DataInputStream in = new DataInputStream(new BufferedInputStream(rawIn, 4096));
+        BufferedOutputStream out = new BufferedOutputStream(rawOut, 4096);
+
+        byte[] serverNonce = new byte[16];
+        secureRandom.nextBytes(serverNonce);
+        sendPlainFrame(out, MSG_AUTH_CHALLENGE, nextTxSeq(), serverNonce);
+
+        byte[] header = new byte[12];
+        in.readFully(header);
+        if (header[0] != MAGIC_0 || header[1] != MAGIC_1 || header[2] != PROTOCOL_VERSION || header[3] != MSG_AUTH_RESPONSE) {
+            sendAuthResult(out, false, "Expected AUTH_RESPONSE");
+            return null;
+        }
+        int len = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(8);
+        if (len != 48) {
+            sendAuthResult(out, false, "Invalid AUTH_RESPONSE length");
+            return null;
+        }
+
+        byte[] payload = new byte[48];
+        in.readFully(payload);
+        byte[] clientNonce = Arrays.copyOfRange(payload, 0, 16);
+        byte[] clientHmac = Arrays.copyOfRange(payload, 16, 48);
+
+        byte[] expectedHmac = computeAuthHmac(pairingPin, serverNonce, clientNonce);
+        if (!MessageDigest.isEqual(expectedHmac, clientHmac)) {
+            sendAuthResult(out, false, "Invalid Pairing PIN");
+            return null;
+        }
+
+        sendAuthResult(out, true, "OK");
+        return deriveSessionAesKey(pairingPin, serverNonce, clientNonce);
+    }
+
+    private void sendAuthResult(BufferedOutputStream out, boolean ok, String msg) throws IOException {
+        byte[] msgBytes = msg.getBytes(StandardCharsets.UTF_8);
+        byte[] payload = new byte[1 + msgBytes.length];
+        payload[0] = (byte) (ok ? 1 : 0);
+        System.arraycopy(msgBytes, 0, payload, 1, msgBytes.length);
+        sendPlainFrame(out, MSG_AUTH_RESULT, nextTxSeq(), payload);
+    }
+
+    private void startDiscoveryThread() {
+        Thread t = new Thread(() -> {
+            try (DatagramSocket udp = new DatagramSocket(DISCOVERY_PORT)) {
+                udp.setBroadcast(true);
+                byte[] buf = new byte[256];
+                Thread beacon = new Thread(() -> {
+                    while (!udp.isClosed()) {
+                        try {
+                            if (activeClientDesc.isEmpty()) {
+                                byte[] b = buildBeaconJson();
+                                udp.send(new DatagramPacket(b, b.length, InetAddress.getByName("255.255.255.255"), DISCOVERY_PORT));
+                            }
+                            Thread.sleep(2500);
+                        } catch (InterruptedException ie) {
+                            break;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }, "CrossSurface-Beacon");
+                beacon.setDaemon(true);
+                beacon.start();
+
+                while (!udp.isClosed()) {
+                    DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                    udp.receive(pkt);
+                    String msg = new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8);
+                    if (msg.startsWith("CROSSSURFACE_DISCOVER_V1")) {
+                        byte[] reply = buildBeaconJson();
+                        udp.send(new DatagramPacket(reply, reply.length, pkt.getAddress(), pkt.getPort()));
+                    }
+                }
+            } catch (Exception e) {
+                System.err.println("Discovery listener warning: " + e.getMessage());
+            }
+        }, "CrossSurface-Discovery");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private byte[] buildBeaconJson() {
+        String model = Build.MODEL != null ? Build.MODEL.replace("\"", "") : "Android";
+        String json = "{\"magic\":\"CrossSurface-Beacon\",\"deviceName\":\"" + model +
+                "\",\"port\":" + wifiPort + ",\"width\":" + displayWidth + ",\"height\":" + displayHeight + "}";
+        return json.getBytes(StandardCharsets.UTF_8);
+    }
+
+    private void startCompanionStatusThread() {
+        Thread t = new Thread(() -> {
+            try (ServerSocket ss = new ServerSocket(COMPANION_STATUS_PORT, 8, InetAddress.getByName("127.0.0.1"))) {
+                while (true) {
+                    try (Socket s = ss.accept()) {
+                        s.setSoTimeout(1500);
+                        BufferedReader reader = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.UTF_8));
+                        String line = reader.readLine();
+                        if (line != null && line.startsWith("SET_PIN ")) {
+                            String newPin = line.substring("SET_PIN ".length()).trim();
+                            if (!newPin.isEmpty() && newPin.length() <= 16) {
+                                pairingPin = newPin;
+                            }
+                        }
+                        String statusJson = "{\"running\":true,\"uhid\":true,\"wifiPort\":" + wifiPort +
+                                ",\"pin\":\"" + pairingPin + "\",\"connected\":" + (!activeClientDesc.isEmpty()) +
+                                ",\"client\":\"" + activeClientDesc.replace("\"", "") + "\",\"width\":" + displayWidth +
+                                ",\"height\":" + displayHeight + "}\n";
+                        s.getOutputStream().write(statusJson.getBytes(StandardCharsets.UTF_8));
+                        s.getOutputStream().flush();
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } catch (Exception e) {
+                System.err.println("Companion status server warning: " + e.getMessage());
+            }
+        }, "CrossSurface-CompanionStatus");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private void handleClientStreams(InputStream rawIn, OutputStream rawOut, byte[] aesSessionKey) throws IOException {
+        DataInputStream in = new DataInputStream(new BufferedInputStream(rawIn, 16384));
+        BufferedOutputStream out = new BufferedOutputStream(rawOut, 4096);
         final boolean[] sessionActive = new boolean[] { true };
 
-        Thread clipThread = startClipboardPoller(out, sessionActive);
+        Thread clipThread = startClipboardPoller(out, aesSessionKey, sessionActive);
 
         try {
-            byte[] header = new byte[12];
             while (true) {
-                in.readFully(header);
-                if (header[0] != MAGIC_0 || header[1] != MAGIC_1) {
-                    throw new IOException("Invalid magic header");
+                byte[] frameBytes = aesSessionKey != null
+                        ? readEncryptedFrameBytes(in, aesSessionKey)
+                        : readPlainFrameBytes(in);
+                if (frameBytes == null) {
+                    throw new EOFException("Stream ended");
                 }
-                if (header[2] != PROTOCOL_VERSION) {
-                    throw new IOException("Unsupported protocol version: " + header[2]);
+
+                DataInputStream fIn = new DataInputStream(new ByteArrayInputStream(frameBytes));
+                byte[] header = new byte[12];
+                fIn.readFully(header);
+                if (header[0] != MAGIC_0 || header[1] != MAGIC_1 || header[2] != PROTOCOL_VERSION) {
+                    throw new IOException("Invalid protocol header");
                 }
 
                 byte type = header[3];
                 ByteBuffer hb = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN);
                 int seq = hb.getInt(4);
                 int len = hb.getInt(8);
-                if (len < 0 || len > 1024 * 1024) {
-                    throw new IOException("Invalid payload length: " + len);
-                }
-
                 byte[] payload = len == 0 ? new byte[0] : new byte[len];
                 if (len > 0) {
-                    in.readFully(payload);
+                    fIn.readFully(payload);
                 }
 
                 switch (type) {
                     case MSG_HELLO:
-                        sendFrame(out, MSG_HELLO_ACK, seq, "{\"status\":\"ok\",\"backend\":\"uhid\"}".getBytes(StandardCharsets.UTF_8));
-                        sendDeviceMetrics(out);
+                        sendFrame(out, aesSessionKey, MSG_HELLO_ACK, seq, "{\"status\":\"ok\",\"backend\":\"uhid\"}".getBytes(StandardCharsets.UTF_8));
+                        sendDeviceMetrics(out, aesSessionKey);
                         break;
                     case MSG_HEARTBEAT:
-                        sendFrame(out, MSG_HEARTBEAT_ACK, seq, new byte[0]);
+                        sendFrame(out, aesSessionKey, MSG_HEARTBEAT_ACK, seq, payload);
                         break;
                     case MSG_OWNERSHIP_CHANGED:
                         handleOwnershipChanged(payload);
@@ -239,9 +408,35 @@ public final class Main {
         }
     }
 
-    private Thread startClipboardPoller(BufferedOutputStream out, boolean[] sessionActive) {
+    private static byte[] readPlainFrameBytes(DataInputStream in) throws IOException {
+        byte[] header = new byte[12];
+        in.readFully(header);
+        int len = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt(8);
+        if (len < 0 || len > 1024 * 1024) {
+            throw new IOException("Invalid payload length: " + len);
+        }
+        byte[] full = new byte[12 + len];
+        System.arraycopy(header, 0, full, 0, 12);
+        if (len > 0) {
+            in.readFully(full, 12, len);
+        }
+        return full;
+    }
+
+    private static byte[] readEncryptedFrameBytes(DataInputStream in, byte[] aesKey) throws IOException {
+        byte[] lenBuf = new byte[4];
+        in.readFully(lenBuf);
+        int sealedLen = ByteBuffer.wrap(lenBuf).order(ByteOrder.LITTLE_ENDIAN).getInt(0);
+        if (sealedLen < 28 || sealedLen > 1024 * 1024 + 64) {
+            throw new IOException("Invalid encrypted envelope length: " + sealedLen);
+        }
+        byte[] sealed = new byte[sealedLen];
+        in.readFully(sealed);
+        return decryptGcm(aesKey, sealed);
+    }
+
+    private Thread startClipboardPoller(BufferedOutputStream out, byte[] aesKey, boolean[] sessionActive) {
         Thread t = new Thread(() -> {
-            // Seed initial hash so we don't blast pre-existing clipboard on initial connect unless changed.
             String initial = clipboardBridge.getText();
             if (initial != null && !initial.isEmpty()) {
                 synchronized (clipboardLock) {
@@ -272,7 +467,7 @@ public final class Main {
                         byte[] payload = new byte[32 + utf8.length];
                         System.arraycopy(hash, 0, payload, 0, 32);
                         System.arraycopy(utf8, 0, payload, 32, utf8.length);
-                        sendFrame(out, MSG_CLIPBOARD_TEXT, nextTxSeq(), payload);
+                        sendFrame(out, aesKey, MSG_CLIPBOARD_TEXT, nextTxSeq(), payload);
                     }
                 } catch (InterruptedException ie) {
                     break;
@@ -343,7 +538,21 @@ public final class Main {
         }
     }
 
-    private void sendDeviceMetrics(BufferedOutputStream out) throws IOException {
+    private void refreshDisplayMetrics() {
+        try {
+            Class<?> dmgClass = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object dmg = dmgClass.getMethod("getInstance").invoke(null);
+            Object info = dmgClass.getMethod("getDisplayInfo", int.class).invoke(dmg, 0);
+            if (info != null) {
+                Class<?> diClass = info.getClass();
+                displayWidth = diClass.getField("logicalWidth").getInt(info);
+                displayHeight = diClass.getField("logicalHeight").getInt(info);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void sendDeviceMetrics(BufferedOutputStream out, byte[] aesKey) throws IOException {
         int width = 1080;
         int height = 2400;
         int rotation = 0;
@@ -372,14 +581,38 @@ public final class Main {
         buf.put((byte) 0);
         buf.put((byte) 0);
         buf.put((byte) 1);
-        sendFrame(out, MSG_DEVICE_METRICS, nextTxSeq(), buf.array());
+        sendFrame(out, aesKey, MSG_DEVICE_METRICS, nextTxSeq(), buf.array());
     }
 
     private synchronized int nextTxSeq() {
         return txSequence++;
     }
 
-    private void sendFrame(BufferedOutputStream out, byte type, int seq, byte[] payload) throws IOException {
+    private void sendFrame(BufferedOutputStream out, byte[] aesKey, byte type, int seq, byte[] payload) throws IOException {
+        if (aesKey == null) {
+            sendPlainFrame(out, type, seq, payload);
+            return;
+        }
+        ByteBuffer plain = ByteBuffer.allocate(12 + payload.length).order(ByteOrder.LITTLE_ENDIAN);
+        plain.put(MAGIC_0);
+        plain.put(MAGIC_1);
+        plain.put(PROTOCOL_VERSION);
+        plain.put(type);
+        plain.putInt(seq);
+        plain.putInt(payload.length);
+        plain.put(payload);
+
+        byte[] sealed = encryptGcm(aesKey, plain.array());
+        ByteBuffer env = ByteBuffer.allocate(4 + sealed.length).order(ByteOrder.LITTLE_ENDIAN);
+        env.putInt(sealed.length);
+        env.put(sealed);
+        synchronized (txLock) {
+            out.write(env.array());
+            out.flush();
+        }
+    }
+
+    private void sendPlainFrame(BufferedOutputStream out, byte type, int seq, byte[] payload) throws IOException {
         ByteBuffer frame = ByteBuffer.allocate(12 + payload.length).order(ByteOrder.LITTLE_ENDIAN);
         frame.put(MAGIC_0);
         frame.put(MAGIC_1);
@@ -455,11 +688,8 @@ public final class Main {
             if (down) keyboardModifierMask |= bit;
             else keyboardModifierMask &= ~bit;
         } else if (hidUsage > 0 && hidUsage <= 0x94) {
-            if (down) {
-                addActiveKey((byte) hidUsage);
-            } else {
-                removeActiveKey((byte) hidUsage);
-            }
+            if (down) addActiveKey((byte) hidUsage);
+            else removeActiveKey((byte) hidUsage);
         }
 
         sendKeyboardReport();
@@ -479,9 +709,7 @@ public final class Main {
 
     private void removeActiveKey(byte usage) {
         for (int i = 0; i < activeKeys.length; i++) {
-            if (activeKeys[i] == usage) {
-                activeKeys[i] = 0;
-            }
+            if (activeKeys[i] == usage) activeKeys[i] = 0;
         }
     }
 
@@ -545,8 +773,7 @@ public final class Main {
         if (fd == null) return;
         try {
             byte[] buf = new byte[UHID_EVENT_SIZE];
-            ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
-            bb.putInt(0, UHID_DESTROY);
+            ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN).putInt(0, UHID_DESTROY);
             Os.write(fd, buf, 0, buf.length);
         } catch (Exception ignored) {
         }
@@ -559,7 +786,6 @@ public final class Main {
     private static void writeUhidCreate(FileDescriptor fd, String name, byte[] reportDesc, int productId) throws Exception {
         byte[] buf = new byte[UHID_EVENT_SIZE];
         ByteBuffer bb = ByteBuffer.wrap(buf).order(ByteOrder.LITTLE_ENDIAN);
-
         bb.putInt(0, UHID_CREATE2);
         byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
         System.arraycopy(nameBytes, 0, buf, 4, Math.min(nameBytes.length, 127));
@@ -570,11 +796,8 @@ public final class Main {
         bb.putInt(272, 1);
         bb.putInt(276, 0);
         System.arraycopy(reportDesc, 0, buf, 280, reportDesc.length);
-
         int written = Os.write(fd, buf, 0, buf.length);
-        if (written != buf.length) {
-            throw new IOException("Short write on UHID_CREATE2: " + written);
-        }
+        if (written != buf.length) throw new IOException("Short write on UHID_CREATE2: " + written);
     }
 
     private void writeUhidInput(FileDescriptor fd, byte[] report) throws IOException {
@@ -603,10 +826,61 @@ public final class Main {
         }
     }
 
-    /**
-     * Signature-agnostic reflection bridge to Android's IClipboard system service
-     * running under uid 2000 (com.android.shell).
-     */
+    private static byte[] computeAuthHmac(String pin, byte[] serverNonce, byte[] clientNonce) throws IOException {
+        try {
+            byte[] key = sha256(pin.trim().getBytes(StandardCharsets.UTF_8));
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            mac.update(serverNonce);
+            mac.update(clientNonce);
+            mac.update("CrossSurface-Auth-v1".getBytes(StandardCharsets.UTF_8));
+            return mac.doFinal();
+        } catch (Exception e) {
+            throw new IOException("HMAC failure: " + e.getMessage(), e);
+        }
+    }
+
+    private static byte[] deriveSessionAesKey(String pin, byte[] serverNonce, byte[] clientNonce) throws IOException {
+        try {
+            byte[] key = sha256(pin.trim().getBytes(StandardCharsets.UTF_8));
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            mac.update(serverNonce);
+            mac.update(clientNonce);
+            mac.update("CrossSurface-Session-AES256-v1".getBytes(StandardCharsets.UTF_8));
+            return mac.doFinal();
+        } catch (Exception e) {
+            throw new IOException("Key derivation failure: " + e.getMessage(), e);
+        }
+    }
+
+    private byte[] encryptGcm(byte[] aesKey, byte[] plaintext) throws IOException {
+        try {
+            byte[] nonce = new byte[12];
+            secureRandom.nextBytes(nonce);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(128, nonce));
+            byte[] cipherPlusTag = cipher.doFinal(plaintext);
+            byte[] out = new byte[12 + cipherPlusTag.length];
+            System.arraycopy(nonce, 0, out, 0, 12);
+            System.arraycopy(cipherPlusTag, 0, out, 12, cipherPlusTag.length);
+            return out;
+        } catch (Exception e) {
+            throw new IOException("GCM encrypt failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static byte[] decryptGcm(byte[] aesKey, byte[] sealed) throws IOException {
+        try {
+            byte[] nonce = Arrays.copyOfRange(sealed, 0, 12);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, new SecretKeySpec(aesKey, "AES"), new GCMParameterSpec(128, nonce));
+            return cipher.doFinal(sealed, 12, sealed.length - 12);
+        } catch (Exception e) {
+            throw new IOException("GCM decrypt failed: " + e.getMessage(), e);
+        }
+    }
+
     private static final class ClipboardBridge {
         private static final String SHELL_PACKAGE = "com.android.shell";
         private Object clipboardService;
@@ -664,18 +938,13 @@ public final class Main {
             boolean firstStringUsed = false;
             for (int i = 0; i < paramTypes.length; i++) {
                 Class<?> t = paramTypes[i];
-                if (t == ClipData.class) {
-                    args[i] = clip;
-                } else if (t == String.class) {
+                if (t == ClipData.class) args[i] = clip;
+                else if (t == String.class) {
                     args[i] = firstStringUsed ? null : SHELL_PACKAGE;
                     firstStringUsed = true;
-                } else if (t == int.class || t == Integer.class) {
-                    args[i] = 0; // userId=0 / deviceId=0
-                } else if (t == boolean.class || t == Boolean.class) {
-                    args[i] = Boolean.FALSE;
-                } else {
-                    args[i] = null;
-                }
+                } else if (t == int.class || t == Integer.class) args[i] = 0;
+                else if (t == boolean.class || t == Boolean.class) args[i] = Boolean.FALSE;
+                else args[i] = null;
             }
             return args;
         }

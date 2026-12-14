@@ -17,6 +17,9 @@ public enum MessageType : byte
     HeartbeatAck = 0x04,
     OwnershipChanged = 0x05,
     ReleaseAll = 0x06,
+    AuthChallenge = 0x07,
+    AuthResponse = 0x08,
+    AuthResult = 0x09,
 
     MouseMoveRel = 0x10,
     MouseMoveAbs = 0x11,

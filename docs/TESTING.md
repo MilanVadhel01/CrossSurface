@@ -25,7 +25,7 @@
 | 8 | Normal keyboard typing | M1 / M5 | Accurate character input across apps | Passed M1 & M5 (TECNO_LI9) |
 | 9 | Modifier combinations (`Ctrl+C/V/A`, `Alt+Tab`, `Shift+Select`) | M5 | Shortcuts work; releasing/holding across boundary leaves zero stuck keys | Passed M5 (TECNO_LI9) |
 | 10 | Device disconnection during active input | M2 / M6 | Held buttons/keys released; Windows regains control within timeout | Passed M2 |
-| 11 | Wireless reconnection | M6 | Auto-reconnects on Wi-Fi recovery without restarting apps | Planned |
+| 11 | Wireless reconnection | M6 | Auto-reconnects on Wi-Fi recovery without restarting apps | Passed M6 (TECNO_LI9) |
 | 12 | Emergency release hotkey | M2 | Immediately restores Windows control from any state | Passed M2 |
 | 13 | Android screen rotation (Portrait <-> Landscape) | M3 / M4 | Android reports new dimensions; mapping adapts automatically | Planned |
 | 14 | Different display resolutions | M3 / M4 | No hardcoded 1080p/2400p assumptions | Planned |

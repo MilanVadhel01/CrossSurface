@@ -11,19 +11,21 @@ namespace CrossSurface.App;
 
 /// <summary>
 /// Coordinates Win32 input capture, spatial boundary trackers (Overlay & Side-by-Side),
-/// OwnershipStateMachine, clipboard sync, and the active Android transport.
+/// OwnershipStateMachine, clipboard sync, LAN discovery, and USB/Wi-Fi transports.
 /// </summary>
 public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 {
     private readonly OwnershipStateMachine _stateMachine = new();
     private readonly WindowsInputCaptureEngine _captureEngine = new();
     private readonly ClipboardWatcherService _clipboardWatcher = new();
+    private readonly LanDiscoveryService _discovery = new();
     private readonly CancellationTokenSource _cts = new();
     private readonly OverlayBoundaryTracker _overlayTracker;
     private readonly SideBySideBoundaryTracker _sideTracker;
     private readonly CrossSurfaceConfig _config;
 
     private ITransportClient? _transport;
+    private CancellationTokenSource? _reconnectCts;
     private Task? _routingTask;
     private HidModifierMask _activeAndroidModifiers = HidModifierMask.None;
     private OperatingMode? _activeSpatialMode;
@@ -31,14 +33,18 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
     private double _gainRemainderY;
     private uint _seq;
     private long _routedEventCount;
+    private bool _userInitiatedDisconnect;
 
     public OwnershipState CurrentState => _stateMachine.CurrentState;
     public AndroidDisplayInfo? AndroidDisplay => _transport?.DeviceDisplay;
     public CrossSurfaceConfig Config => _config;
+    public string TransportSummary => _transport?.TransportSummary ?? "Disconnected";
     public long RoutedEventCount => Interlocked.Read(ref _routedEventCount);
 
     public event Action<OwnershipState, string>? StateUpdated;
     public event Action<AndroidDisplayInfo>? AndroidDisplayUpdated;
+    public event Action<DiscoveredAndroidDevice>? LanDeviceDiscovered;
+    public event Action<int>? LatencyUpdated;
     public event Action<string>? LogMessage;
     public event Action<long>? EventCountUpdated;
 
@@ -59,14 +65,16 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
         _clipboardWatcher.LocalClipboardTextChanged += OnLocalClipboardChanged;
         _clipboardWatcher.DiagnosticLog += msg => LogMessage?.Invoke(msg);
+        _discovery.DeviceDiscovered += dev => LanDeviceDiscovered?.Invoke(dev);
     }
 
     public void StartCaptureEngine()
     {
         _captureEngine.Start();
         _clipboardWatcher.Start();
+        _discovery.Start();
         _routingTask = Task.Run(() => RouteEventsLoopAsync(_cts.Token));
-        LogMessage?.Invoke($"Win32 capture & clipboard watcher started. ActiveMode={_config.ActiveMode}");
+        LogMessage?.Invoke($"Win32 capture, clipboard watcher & LAN discovery started. Mode={_config.ActiveMode}");
     }
 
     public void UpdateLayouts(PhysicalRect overlayRect, double overlayGain, SideBySideLayoutConfig sideConfig, bool save = true)
@@ -82,66 +90,157 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
         _overlayTracker.UpdateOverlayRect(overlayRect);
         _sideTracker.UpdateConfiguration(ResolveTargetMonitorBounds(), sideConfig, _transport?.DeviceDisplay);
 
-        if (save)
-        {
-            SettingsStore.Save(_config);
-        }
-        LogMessage?.Invoke($"Layouts saved. Overlay=({overlayRect.X},{overlayRect.Y}) {overlayRect.Width}x{overlayRect.Height}; Side={sideConfig.Edge} ({sideConfig.SensitivityScale:0.00}x)");
+        if (save) SettingsStore.Save(_config);
+        LogMessage?.Invoke($"Layouts saved. Overlay=({overlayRect.X},{overlayRect.Y}) {overlayRect.Width}x{overlayRect.Height}; Side={sideConfig.Edge}");
     }
 
-    public void SetPreferences(OperatingMode mode, bool boundaryEnabled, bool clipboardSyncEnabled)
+    public void SetPreferences(OperatingMode mode, bool boundaryEnabled, bool clipboardSyncEnabled, bool autoReconnectWifi)
     {
         _config.ActiveMode = mode;
         _config.EnableBoundarySwitching = boundaryEnabled;
         _config.EnableClipboardSync = clipboardSyncEnabled;
+        _config.AutoReconnectWifi = autoReconnectWifi;
         SettingsStore.Save(_config);
-        LogMessage?.Invoke($"Mode={mode}, AutoBoundary={(boundaryEnabled ? "ON" : "OFF")}, ClipboardSync={(clipboardSyncEnabled ? "ON" : "OFF")}");
+    }
+
+    public void SaveWifiTarget(string host, int port, string pin)
+    {
+        _config.WifiHost = host.Trim();
+        _config.WifiPort = port;
+        _config.WifiPairingPin = pin.Trim();
+        SettingsStore.Save(_config);
+    }
+
+    public async Task<string?> StartDetachedWifiAgentViaUsbAsync(string pin, int port, CancellationToken ct = default)
+    {
+        // Disconnect active USB session first because provisioning restarts the Android agent process.
+        await DisconnectAsync();
+        string? ip = await AdbUsbTransportClient.ProvisionDetachedWifiAgentAsync(pin, port, msg => LogMessage?.Invoke(msg), ct);
+        if (!string.IsNullOrEmpty(ip))
+        {
+            SaveWifiTarget(ip, port, pin);
+        }
+        _discovery.SendProbeNow();
+        return ip;
     }
 
     public async Task ConnectUsbAsync(CancellationToken ct = default)
     {
-        if (_transport is { IsConnected: true })
-        {
-            LogMessage?.Invoke("Already connected.");
-            return;
-        }
-
-        if (_transport != null)
-        {
-            await _transport.DisposeAsync();
-        }
+        CancelReconnectLoop();
+        _userInitiatedDisconnect = false;
+        await DisposeExistingTransportAsync();
 
         var usb = new AdbUsbTransportClient();
-        usb.DiagnosticLog += msg => LogMessage?.Invoke(msg);
-        usb.DeviceDisplayUpdated += info =>
-        {
-            _sideTracker.UpdateConfiguration(ResolveTargetMonitorBounds(), BuildSideConfig(), info);
-            AndroidDisplayUpdated?.Invoke(info);
-        };
-        usb.ClipboardTextReceived += OnRemoteClipboardReceived;
-        usb.Disconnected += reason =>
-        {
-            _activeSpatialMode = null;
-            _activeAndroidModifiers = HidModifierMask.None;
-            _captureEngine.ExitAndroidControl();
-            _stateMachine.OnDisconnected(reason);
-        };
-
+        AttachTransportEvents(usb, isWifi: false);
         _transport = usb;
         await usb.ConnectAsync(ct);
         _stateMachine.OnConnected();
     }
 
+    public async Task ConnectWifiAsync(string host, int port, string pin, CancellationToken ct = default)
+    {
+        CancelReconnectLoop();
+        _userInitiatedDisconnect = false;
+        SaveWifiTarget(host, port, pin);
+        await DisposeExistingTransportAsync();
+
+        var wifi = new WifiTransportClient(host, port, pin);
+        AttachTransportEvents(wifi, isWifi: true);
+        _transport = wifi;
+        await wifi.ConnectAsync(ct);
+        _stateMachine.OnConnected();
+    }
+
     public async Task DisconnectAsync()
     {
+        _userInitiatedDisconnect = true;
+        CancelReconnectLoop();
         _activeSpatialMode = null;
         _activeAndroidModifiers = HidModifierMask.None;
         _captureEngine.ExitAndroidControl();
         _stateMachine.OnDisconnected("User disconnected");
+        await DisposeExistingTransportAsync();
+    }
 
+    private void AttachTransportEvents(ITransportClient client, bool isWifi)
+    {
+        client.DiagnosticLog += msg => LogMessage?.Invoke(msg);
+        client.DeviceDisplayUpdated += info =>
+        {
+            _sideTracker.UpdateConfiguration(ResolveTargetMonitorBounds(), BuildSideConfig(), info);
+            AndroidDisplayUpdated?.Invoke(info);
+        };
+        client.ClipboardTextReceived += OnRemoteClipboardReceived;
+        client.LatencyUpdated += ms => LatencyUpdated?.Invoke(ms);
+        client.Disconnected += reason =>
+        {
+            _activeSpatialMode = null;
+            _activeAndroidModifiers = HidModifierMask.None;
+            _captureEngine.ExitAndroidControl();
+            _stateMachine.OnDisconnected(reason);
+
+            if (isWifi && !_userInitiatedDisconnect && _config.AutoReconnectWifi)
+            {
+                StartWifiReconnectLoop();
+            }
+        };
+    }
+
+    private void StartWifiReconnectLoop()
+    {
+        CancelReconnectLoop();
+        _reconnectCts = new CancellationTokenSource();
+        CancellationToken ct = _reconnectCts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            int[] delaysSec = [1, 2, 4, 8, 10];
+            int attempt = 0;
+
+            while (!ct.IsCancellationRequested && !_userInitiatedDisconnect && _config.AutoReconnectWifi)
+            {
+                int waitSec = delaysSec[Math.Min(attempt, delaysSec.Length - 1)];
+                attempt++;
+                LogMessage?.Invoke($"Wi-Fi auto-reconnect attempt #{attempt} in {waitSec}s...");
+
+                try
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(waitSec), ct).ConfigureAwait(false);
+                    if (ct.IsCancellationRequested) break;
+
+                    await DisposeExistingTransportAsync().ConfigureAwait(false);
+                    var wifi = new WifiTransportClient(_config.WifiHost, _config.WifiPort, _config.WifiPairingPin);
+                    AttachTransportEvents(wifi, isWifi: true);
+                    _transport = wifi;
+                    await wifi.ConnectAsync(ct).ConfigureAwait(false);
+                    _stateMachine.OnConnected();
+                    LogMessage?.Invoke("Wi-Fi auto-reconnect succeeded.");
+                    return;
+                }
+                catch (OperationCanceledException)
+                {
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    LogMessage?.Invoke($"Reconnect failed: {ex.Message}");
+                }
+            }
+        }, ct);
+    }
+
+    private void CancelReconnectLoop()
+    {
+        try { _reconnectCts?.Cancel(); } catch { }
+        _reconnectCts?.Dispose();
+        _reconnectCts = null;
+    }
+
+    private async Task DisposeExistingTransportAsync()
+    {
         if (_transport != null)
         {
-            await _transport.DisposeAsync();
+            await _transport.DisposeAsync().ConfigureAwait(false);
             _transport = null;
         }
     }
@@ -166,11 +265,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
     private void OnLocalClipboardChanged(string text)
     {
-        if (!_config.EnableClipboardSync || _transport is not { IsConnected: true })
-        {
-            return;
-        }
-
+        if (!_config.EnableClipboardSync || _transport is not { IsConnected: true }) return;
         byte[] frame = ProtocolCodec.EncodeClipboardText(NextSequence(), text);
         _ = _transport.EnqueueFrameAsync(frame);
         LogMessage?.Invoke($"Clipboard -> Android ({text.Length} chars)");
@@ -462,8 +557,11 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        _userInitiatedDisconnect = true;
+        CancelReconnectLoop();
         _captureEngine.ExitAndroidControl();
         _cts.Cancel();
+        _discovery.Dispose();
         _captureEngine.Dispose();
         _clipboardWatcher.Dispose();
 
@@ -472,11 +570,7 @@ public sealed class CrossSurfaceCoordinator : IAsyncDisposable
             await Task.WhenAny(_routingTask, Task.Delay(500));
         }
 
-        if (_transport != null)
-        {
-            await _transport.DisposeAsync();
-        }
-
+        await DisposeExistingTransportAsync();
         _cts.Dispose();
     }
 }

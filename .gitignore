@@ -13,6 +13,7 @@ android/local.properties
 android/**/build/
 android/.idea/
 android-agent/obj/
+android-companion/obj/
 *.iml
 *.apk
 *.aab

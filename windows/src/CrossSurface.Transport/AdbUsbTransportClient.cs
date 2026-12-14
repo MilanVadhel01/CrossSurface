@@ -34,10 +34,12 @@ public sealed class AdbUsbTransportClient : ITransportClient
     private readonly record struct OutboundItem(byte[]? RawFrame, bool IsRelMove, short Dx, short Dy, uint TimestampMs);
 
     public bool IsConnected => _isConnected;
+    public string TransportSummary => _isConnected ? "USB ADB (localabstract:crosssurface)" : "USB ADB (Disconnected)";
     public AndroidDisplayInfo? DeviceDisplay { get; private set; }
 
     public event Action<AndroidDisplayInfo>? DeviceDisplayUpdated;
     public event Action<string>? ClipboardTextReceived;
+    public event Action<int>? LatencyUpdated;
     public event Action<string>? Disconnected;
     public event Action<string>? DiagnosticLog;
 
@@ -195,6 +197,16 @@ public sealed class AdbUsbTransportClient : ITransportClient
                     case MessageType.HelloAck:
                         DiagnosticLog?.Invoke("Android agent handshake acknowledged.");
                         break;
+                    case MessageType.HeartbeatAck:
+                    {
+                        long sentTick = ProtocolCodec.DecodeHeartbeatTimestamp(frame.Payload);
+                        if (sentTick > 0)
+                        {
+                            int rtt = (int)Math.Clamp(Environment.TickCount64 - sentTick, 0, 9999);
+                            LatencyUpdated?.Invoke(rtt);
+                        }
+                        break;
+                    }
                     case MessageType.DeviceMetrics:
                     {
                         var m = ProtocolCodec.DecodeDeviceMetrics(frame.Payload);
@@ -326,6 +338,58 @@ public sealed class AdbUsbTransportClient : ITransportClient
         string stderr = await proc.StandardError.ReadToEndAsync(ct).ConfigureAwait(false);
         await proc.WaitForExitAsync(ct).ConfigureAwait(false);
         return (proc.ExitCode, (stdout + "\n" + stderr).Trim());
+    }
+
+    public static async Task<string?> ProvisionDetachedWifiAgentAsync(
+        string pairingPin,
+        int wifiPort,
+        Action<string>? log = null,
+        CancellationToken ct = default)
+    {
+        string? adbPath = ResolveAdbPath();
+        if (string.IsNullOrEmpty(adbPath) || !File.Exists(adbPath))
+        {
+            throw new FileNotFoundException("adb.exe was not found.");
+        }
+
+        string jarPath = ResolveAgentJarPath();
+        if (!File.Exists(jarPath))
+        {
+            throw new FileNotFoundException($"Android agent jar not found at '{jarPath}'.");
+        }
+
+        await RunAdbCommandAsync(adbPath, "wait-for-device", ct).ConfigureAwait(false);
+        await RunAdbCommandAsync(adbPath, $"push \"{jarPath}\" {RemoteJarPath}", ct).ConfigureAwait(false);
+        _ = await TryRunAdbCommandAsync(adbPath, "shell pkill -f com.crosssurface.agent.Main", ct).ConfigureAwait(false);
+
+        string launchCmd = $"shell \"nohup sh -c 'CLASSPATH={RemoteJarPath} app_process /system/bin com.crosssurface.agent.Main --wifi-port={wifiPort} --pin={pairingPin}' >/data/local/tmp/crosssurface-wifi.log 2>&1 </dev/null &\"";
+        _ = await TryRunAdbCommandAsync(adbPath, launchCmd, ct).ConfigureAwait(false);
+        await Task.Delay(500, ct).ConfigureAwait(false);
+
+        // Read the phone's current Wi-Fi IPv4 address.
+        var (_, ipOut) = await TryRunAdbCommandAsync(adbPath, "shell ip -f inet addr show wlan0", ct).ConfigureAwait(false);
+        string? detectedIp = ParseIpv4FromIpAddr(ipOut);
+        log?.Invoke(detectedIp != null
+            ? $"Wi-Fi agent started on {detectedIp}:{wifiPort} (you can unplug USB)."
+            : $"Wi-Fi agent started on port {wifiPort} (check phone Wi-Fi IP).");
+        return detectedIp;
+    }
+
+    private static string? ParseIpv4FromIpAddr(string output)
+    {
+        foreach (string line in output.Split('\n'))
+        {
+            string trimmed = line.Trim();
+            if (!trimmed.StartsWith("inet ", StringComparison.Ordinal)) continue;
+            string[] parts = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length >= 2)
+            {
+                string cidr = parts[1];
+                int slash = cidr.IndexOf('/');
+                return slash > 0 ? cidr[..slash] : cidr;
+            }
+        }
+        return null;
     }
 
     private static string? ResolveAdbPath()
